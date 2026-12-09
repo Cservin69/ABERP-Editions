@@ -1,0 +1,7 @@
+{
+  "_comment": "ADR-0129 Q2. DMG Mori with Fanuc control. Every null must be read off the real machine before this profile is used; the runner refuses null. Do not guess these.",
+  "name": "DMG MORI FANUC",
+  "control": "fanuc",
+  "max_spindle_rpm": null,
+  "clearance_above_part_mm": null
+}

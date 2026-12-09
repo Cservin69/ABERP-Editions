@@ -1,0 +1,133 @@
+# ADR-0129 — FreeCAD CAM as the Defense toolpath engine (P0: drilling, Fanuc)
+
+- **Status:** Proposed (2026-12-09). Decisions D1, D2, D5 confirmed by Ervin
+  on 2026-12-09 in the CAD/CAM design proposal; D4 (who signs a release) is
+  still open and is not needed until P1.
+- **Deciders:** Ervin
+- **Supersedes:** ADR-0112 **Part D** (in-house toolpath roadmap). Fills the
+  storage half of ADR-0014 in P1 (not in this slice).
+- **Related:** ADR-0093 (edition saw-off, capability-gate pattern), ADR-0083
+  (CAD encryption at rest), ADR-0112 Parts A–C (STEP-only pipeline, located
+  holes, drilling cost model), ADR-0117 (clearance), ADR-0077 (CUI markings),
+  ADR-0073 (e-signature ceremony), ADR-0060 (MES / MTConnect).
+- **Scope guard:** Defense only. Portable stays frozen and unmoved; the live
+  `ABERP.git` line is never touched and never a build target.
+
+## Context
+
+ADR-0112 Part D sketched an in-house CAM kernel (drilling → 2.5D →
+verification → per-controller posts) and asked for a dedicated ADR stating
+the liability posture before anything past D-0 started. Rather than build a
+CAM kernel, Ervin chose (2026-12-09) to use **FreeCAD's CAM workbench** as the
+toolpath engine, with SolidCraft as the design tool and STEP as the handoff.
+
+Facts verified on the Mac Studio, 2026-12-09, FreeCAD weekly-2026.12.09
+(`27.1.0`, Git 20261209, arm64), driving `freecadcmd` headless against this
+repo's `plate_4_through_holes.step` fixture:
+
+- **F1 — Drilling works headless.** `Path.Base.Drillable.getDrillableTargets`
+  finds the four Ø8 through holes; `Path.Op.Drilling` emits four `G81` cycles.
+- **F2 — The machine-based `fanuc` post needs a machine definition.** Without
+  one (`job.Machine` unset, the headless default) the post still "succeeds"
+  but writes a program with **no `%` tape marks, no `O` number, no `M30`, and
+  a bare `G43 H1` block** — a block a Fanuc executes as an incremental Z move
+  by the offset. With `Machine.create_3axis_config()` + M6-T tool change the
+  same job posts correctly (`%`, `O1001`, `G0 G43 Z18.000 H1`, `M30`, `%`).
+  A post that degrades silently is the worst failure class for this code.
+- **F3 — Through holes stop at the tip.** With `ExtraOffset = None`, a 12 mm
+  through hole is drilled to `Z0.000`: the drill **point** reaches the
+  bottom face, the full diameter does not. Through holes need
+  `ExtraOffset = "Tool Tip"` (or more); blind holes must stay `None`.
+- **F4 — The job's `PostProcessor` enum does not list the machine-based
+  posts**, so the post must be resolved through `PostProcessorFactory` by
+  name rather than set on the job.
+- **F5 — FreeCAD's CAM API moves between weekly builds** (1.1 → dev changed
+  incompatibly; the freecad-mcp project tracks the latest weekly).
+
+The shop's machines are **DMG Mori with Fanuc controls** (chosen to match the
+robots), so the first and only post in this slice is Fanuc.
+
+## Decision
+
+**D1 — FreeCAD CAM replaces the in-house toolpath kernel.** ABERP drives
+FreeCAD; it does not generate toolpaths itself. ADR-0112 Part D is
+superseded. This includes drilling cycles (no split where ABERP keeps writing
+its own drilling code).
+
+**D2 — Narrow waist, no LLM, no MCP at runtime.** The server calls
+`freecadcmd` with a fixed runner script (`python/aberp-cam`), a JSON request
+and an output directory. The runner writes `program.nc`, `job.FCStd` and
+`result.json`. The Rust side is `crates/aberp-cam-wrapper`, the same shape as
+`aberp-cad-extract-wrapper` but with files instead of stdout (no pipe-size
+limit, nothing parsed from a log). The SolidCraft and FreeCAD MCPs are desk
+tools for an engineer; nothing in this tree calls them.
+
+**D3 — Fail closed on every finding above.**
+
+- The runner **refuses to post without a machine profile** (F2) and builds
+  the Fanuc machine from it; every machine value is explicit, none defaults.
+- Through vs blind is decided per hole from geometry, and through holes get
+  `ExtraOffset = "Tool Tip"` (F3). A hole the runner cannot classify fails
+  the job; it is never guessed.
+- The runner checks its own output with `aberp_cam.fanuc_check` (pure
+  Python, unit-tested): `%` first and last, an `O` number, `M30` before the
+  closing `%`, no `G43` without a `Z` word, every canned cycle carries
+  `Z`, `R` and `F`, a `G80` closes every cycle run, every `T` used has a
+  matching `H`. Any violation fails the job; the program is still written
+  for diagnosis but `result.json` says `ok: false`.
+- The wrapper **re-hashes `program.nc`** and refuses a result whose SHA-256
+  differs from the runner's, and refuses any result whose FreeCAD version is
+  not the pinned one (F5). Upgrading FreeCAD is a deliberate change of the
+  pin plus a re-run of the golden test.
+
+**D4 — Draft until signed (P1, open).** Every program the runner makes is a
+**draft**. Releasing one is an operator act with an e-signature and a
+recorded dry run, bound to the program's SHA-256, the part revision and the
+machine. *Who signs* is still Ervin's decision. Nothing in this slice can
+release, store or send a program.
+
+**D5 — CUI and export-controlled parts never go through Claude or the
+MCPs.** They use the headless path only, under the ADR-0117 clearance check.
+
+**D6 — Defense-only gate.** `build_profile::cam_toolpaths_allowed_for`
+(Defense ⇒ true, Portable/Prod ⇒ false) plus
+`assert_cam_toolpaths_allowed(intent)` as the runtime backstop at every
+call site that makes G-code, in the exact shape of the ADR-0112 Part C gate.
+Nothing calls the wrapper from `serve` in this slice; the gate lands now so
+the first call site in P1 has it.
+
+## Phases
+
+| Phase | Scope | State |
+|---|---|---|
+| P0 | This ADR, `python/aberp-cam`, `crates/aberp-cam-wrapper`, Defense gate, drilling on one flat top setup, Fanuc post, golden test | this change |
+| P1 | Encrypted content-addressed artifact store (ADR-0014), routing-op binding, release ceremony (D4), SPA tab | after D4 |
+| P2 | Profile / pocket / adaptive from reviewed job templates; one tool library in ABERP pushed to FreeCAD; cycle time back to the quote | later |
+| P3 | MTConnect confirms the running program is the released one; probe results link to the program | later |
+
+## Consequences
+
+**Easier.** No CAM kernel to write; FreeCAD already has drilling, 2.5D and a
+Fanuc post with rigid tapping and tilted planes. The runner is small and
+replaceable.
+
+**Harder.** A dependency on a weekly development build with a single-maintainer
+MCP beside it (desk only). The FreeCAD pin and the golden test are the
+controls. A FreeCAD install is now required on any Defense host that makes
+programs; the wrapper's integration test skips without one, the unit tests do
+not.
+
+**Liability.** Unchanged from ADR-0112 D.3(5): wrong output can crash a
+spindle. D3 and D4 are the posture: nothing is released without a person,
+and nothing leaves the runner that fails its own checks.
+
+## Open questions
+
+- **Q1 (D4).** Who signs a release, and is a recorded dry run enough before
+  first cut?
+- **Q2.** The real DMG Mori / Fanuc machine values (model, control series,
+  max spindle RPM, program-number range, safe park, tool-length-offset
+  convention). The profile in `python/aberp-cam/machines/` holds `null` for
+  each until they are filled from the machines; the runner refuses `null`.
+- **Q3.** Drill tool data (point angle, preferred feeds per material). P0
+  takes them from the request; P2 moves them into the ABERP tool library.

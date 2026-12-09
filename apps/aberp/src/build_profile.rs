@@ -421,6 +421,43 @@ pub fn assert_storefront_reach_allowed(intent: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+// ── ADR-0129 — compile-time CAM toolpath (G-code) gate ──
+//
+// Making CNC programs (`aberp-cam-wrapper` → FreeCAD CAM) is a Defense-only
+// capability, gated in the exact shape of the ADR-0112 Part C drilling gate:
+// a total, parameterised `const fn` plus a loud runtime backstop. ADR-0129 D6
+// requires the backstop at EVERY call site that makes G-code, not only at
+// boot: wrong toolpath output can crash a spindle, so a Portable build that
+// reached the runner by any route must refuse at the point of emission.
+// P0 lands the gate with no call site; the first one arrives in P1.
+
+/// Whether a given [`Edition`] may make CNC programs. ONLY
+/// [`Edition::Defense`]. Parameterised so every arm is provable in one
+/// compile, like [`machining_cost_model_allowed_for`].
+pub const fn cam_toolpaths_allowed_for(edition: Edition) -> bool {
+    matches!(edition, Edition::Defense)
+}
+
+/// `true` iff THIS build's edition may make CNC programs.
+pub const fn cam_toolpaths_allowed() -> bool {
+    cam_toolpaths_allowed_for(EDITION)
+}
+
+/// Runtime backstop behind [`cam_toolpaths_allowed`]; call it immediately
+/// before every G-code emission. `intent` names the refused surface.
+pub fn assert_cam_toolpaths_allowed(intent: &str) -> anyhow::Result<()> {
+    if !cam_toolpaths_allowed() {
+        anyhow::bail!(
+            "ADR-0129 edition isolation: the {} edition refuses CNC program generation ({}) — \
+             FreeCAD CAM toolpaths are a Defense-only capability. Rebuild as Defense \
+             (`cargo build --features production`) to enable it.",
+            edition_label(),
+            intent,
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -545,10 +582,16 @@ mod tests {
         assert!(!machining_cost_model_allowed_for(Edition::Portable));
         assert!(!machining_cost_model_allowed_for(Edition::Prod));
 
+        // ADR-0129 — CNC program generation, all three arms in ONE compile.
+        assert!(cam_toolpaths_allowed_for(Edition::Defense));
+        assert!(!cam_toolpaths_allowed_for(Edition::Portable));
+        assert!(!cam_toolpaths_allowed_for(Edition::Prod));
+
         // This build's predicate agrees with its own EDITION.
         assert_eq!(storefront_polling_allowed(), EDITION == Edition::Defense);
         assert_eq!(qc_reporting_allowed(), EDITION == Edition::Defense);
         assert_eq!(machining_cost_model_allowed(), EDITION == Edition::Defense);
+        assert_eq!(cam_toolpaths_allowed(), EDITION == Edition::Defense);
     }
 
     #[cfg(not(feature = "production"))]
@@ -564,6 +607,9 @@ mod tests {
         assert!(assert_storefront_reach_allowed("quote-intake poll daemon").is_err());
         // ADR-0112 Part C — the drilling seed / CRUD backstop refuses too.
         assert!(assert_machining_cost_model_allowed("quoting_drilling_rates seed").is_err());
+        // ADR-0129 — CNC program generation refuses on Portable.
+        assert!(!cam_toolpaths_allowed());
+        assert!(assert_cam_toolpaths_allowed("drilling program").is_err());
     }
 
     #[cfg(feature = "production")]
@@ -576,5 +622,8 @@ mod tests {
         // ADR-0112 Part C — the drilling cost model is lifted on Defense.
         assert!(machining_cost_model_allowed());
         assert!(assert_machining_cost_model_allowed("quoting_drilling_rates seed").is_ok());
+        // ADR-0129 — CNC program generation is lifted on Defense.
+        assert!(cam_toolpaths_allowed());
+        assert!(assert_cam_toolpaths_allowed("drilling program").is_ok());
     }
 }

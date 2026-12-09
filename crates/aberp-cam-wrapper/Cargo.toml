@@ -1,0 +1,27 @@
+[package]
+name = "aberp-cam-wrapper"
+description = "ADR-0129 — Rust subprocess shim around the FreeCAD CAM runner (python/aberp-cam). Writes request.json, runs `freecadcmd freecad_entry.py` with an isolated FREECAD_USER_HOME, reads result.json, pins the schema version and the FreeCAD build, re-hashes the program and refuses any result the runner flagged. Produces DRAFT programs only; releasing one is not this crate's job."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lib]
+name = "aberp_cam_wrapper"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

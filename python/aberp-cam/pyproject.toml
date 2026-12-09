@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aberp-cam"
+version = "0.1.0"
+description = "ADR-0129 — FreeCAD CAM runner for the Defense edition: STEP + request JSON -> Fanuc drilling program. The runner (aberp_cam.fc_runner) runs INSIDE FreeCAD's own Python via freecadcmd; everything else is pure Python and unit-tested without FreeCAD."
+requires-python = ">=3.11"
+license = { text = "Proprietary" }
+authors = [{ name = "Áben Consulting KFT." }]
+# No runtime dependencies on purpose: fc_runner imports FreeCAD's own
+# modules, and the request / check / hole modules use the standard library
+# only, so they import cleanly under FreeCAD's bundled interpreter.
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0,<9.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["aberp_cam*"]
+
+[tool.pytest.ini_options]
+testpaths = ["aberp_cam/tests"]
