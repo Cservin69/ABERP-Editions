@@ -113,6 +113,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aberp-cam-wrapper"
+version = "0.0.0"
+dependencies = [
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "aberp-compliance"
 version = "0.0.0"
 dependencies = [

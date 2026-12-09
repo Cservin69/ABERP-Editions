@@ -267,6 +267,13 @@ jobs:
         # same reason.) The guard and the pytest call live in the gate script.
         run: ./ci/python-extractor-tests.sh
 
+      # ── ADR-0129 — the FreeCAD CAM runner suite ──────────────────────────
+      # Pure-Python (request contract, Fanuc program checker, hole depths);
+      # the real-FreeCAD golden test inside it skips on runners without
+      # FreeCAD. Uses the same interpreter as the extractor suite (pytest).
+      - name: Python CAM runner test suite (pytest)
+        run: ./ci/python-cam-tests.sh
+
       - name: Cargo cache (per edition arm)
         uses: Swatinem/rust-cache@v2
         with:
