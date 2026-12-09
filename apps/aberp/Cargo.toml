@@ -92,6 +92,8 @@ aberp-quote-intake = { path = "../../crates/aberp-quote-intake" }
 # PDF renderer.
 aberp-quote-engine = { path = "../../crates/aberp-quote-engine" }
 aberp-cad-extract-wrapper = { path = "../../crates/aberp-cad-extract-wrapper" }
+# ADR-0129 — FreeCAD CAM runner shim + the Rust Fanuc program checker.
+aberp-cam-wrapper = { path = "../../crates/aberp-cam-wrapper" }
 aberp-quote-pdf = { path = "../../crates/aberp-quote-pdf" }
 # ADR-0199 — the pure QC-report / CoC / AS9102 Rev C renderer.
 aberp-qc-pdf = { path = "../../crates/aberp-qc-pdf" }
@@ -253,6 +255,8 @@ lettre = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+# ADR-0129 — cam_programs blob-store tests write into a throwaway directory.
+tempfile = "3"
 # Integration tests need `Actor::test_only` (rollback_conformance.rs).
 # Enabling the feature here keeps it OUT of the production [dependencies]
 # above — production code paths cannot reach `Actor::test_only`. F15.

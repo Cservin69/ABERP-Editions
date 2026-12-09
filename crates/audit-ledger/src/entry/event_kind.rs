@@ -3027,6 +3027,27 @@ pub enum EventKind {
     /// bytes.
     NcrShipmentWaiverRevoked,
 
+    /// ADR-0129 D9 — a CNC program DRAFT was made and stored (encrypted,
+    /// content-addressed). FIRST member of the `cam.*` prefix family. A draft
+    /// is not runnable on any machine until a person releases it.
+    ///
+    /// Payload (`serde_json::Value`): `program_id`, `program_sha256`,
+    /// `program_number`, `step_sha256`, `machine`, `machine_verified`,
+    /// `freecad_version`, `hole_count`, `bores_not_drilled`,
+    /// `work_order_id` (nullable), `operator_user_id`. App-layer JSON, never
+    /// NAV XML bytes.
+    CamProgramDrafted,
+
+    /// ADR-0129 D8/D9 — a CNC program changed state: dry run recorded,
+    /// released for first article, released, first article failed, or
+    /// withdrawn. The release itself is appended BEFORE its row changes (the
+    /// shipment-waiver rule): a failed append leaves the program unreleased.
+    ///
+    /// Payload (`serde_json::Value`): `program_id`, `program_sha256`,
+    /// `from_state`, `to_state`, `action`, `detail` (object, per action),
+    /// `operator_user_id`. App-layer JSON, never NAV XML bytes.
+    CamProgramStateChanged,
+
     /// S439 (ADR-0090) — a Corrective And Preventive Action was created for a
     /// parent NCR. FIRST member of the new `capa.*` prefix family. Records the
     /// corrective + preventive plan, the responsible operator, and the target
@@ -3545,6 +3566,8 @@ impl EventKind {
             EventKind::WoBlockedByOpenNcr => "ncr.wo_blocked_by_open_ncr",
             EventKind::NcrShipmentWaiverGranted => "ncr.shipment_waiver_granted",
             EventKind::NcrShipmentWaiverRevoked => "ncr.shipment_waiver_revoked",
+            EventKind::CamProgramDrafted => "cam.program_drafted",
+            EventKind::CamProgramStateChanged => "cam.program_state_changed",
             EventKind::CapaCreated => "capa.created",
             EventKind::CapaApproved => "capa.approved",
             EventKind::CapaEffectivenessReviewed => "capa.effectiveness_reviewed",
@@ -3775,6 +3798,8 @@ impl EventKind {
             "ncr.wo_blocked_by_open_ncr" => Ok(EventKind::WoBlockedByOpenNcr),
             "ncr.shipment_waiver_granted" => Ok(EventKind::NcrShipmentWaiverGranted),
             "ncr.shipment_waiver_revoked" => Ok(EventKind::NcrShipmentWaiverRevoked),
+            "cam.program_drafted" => Ok(EventKind::CamProgramDrafted),
+            "cam.program_state_changed" => Ok(EventKind::CamProgramStateChanged),
             "capa.created" => Ok(EventKind::CapaCreated),
             "capa.approved" => Ok(EventKind::CapaApproved),
             "capa.effectiveness_reviewed" => Ok(EventKind::CapaEffectivenessReviewed),
@@ -3993,6 +4018,8 @@ impl EventKind {
         EventKind::WoBlockedByOpenNcr,
         EventKind::NcrShipmentWaiverGranted,
         EventKind::NcrShipmentWaiverRevoked,
+        EventKind::CamProgramDrafted,
+        EventKind::CamProgramStateChanged,
         EventKind::CapaCreated,
         EventKind::CapaApproved,
         EventKind::CapaEffectivenessReviewed,
@@ -4220,6 +4247,8 @@ mod tests {
             EventKind::WoBlockedByOpenNcr,
             EventKind::NcrShipmentWaiverGranted,
             EventKind::NcrShipmentWaiverRevoked,
+            EventKind::CamProgramDrafted,
+            EventKind::CamProgramStateChanged,
             EventKind::CapaCreated,
             EventKind::CapaApproved,
             EventKind::CapaEffectivenessReviewed,
@@ -4292,7 +4321,7 @@ mod tests {
     fn all_kinds_count_is_pinned() {
         assert_eq!(
             EventKind::ALL_KINDS_COUNT,
-            198,
+            200,
             "EventKind count changed — update this pin AND the matching \
              `const _` drift assertions in aberp-verify::extract_nav_xml and \
              export_invoice_bundle::extract_nav_xml, re-reviewing the new \

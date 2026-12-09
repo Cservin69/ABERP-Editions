@@ -71,10 +71,14 @@ def test_duplicate_drill_diameter_is_ambiguous():
         parse_request(raw)
 
 
-def test_shipped_machine_profile_is_refused_until_filled_in():
-    """ADR-0129 Q2: the DMG Mori profile holds nulls until the real values
-    are read off the machine, and a request built from it must fail."""
+def test_shipped_machine_profile_is_an_unverified_placeholder():
+    """ADR-0129 D12: the DMG Mori profile ships conservative placeholder
+    values marked unverified. Requests can be built from it; the release
+    ceremony makes the dry run confirm the limits while it is unverified."""
     profile = json.loads((MACHINES / "dmg_mori_fanuc.json").read_text())
+    assert profile.pop("verified") is False
     profile.pop("_comment")
-    with pytest.raises(RequestError, match="is required and must not be null"):
-        parse_request({**GOOD, "machine": profile})
+    assert profile["max_spindle_rpm"] <= 8000
+    assert profile["clearance_above_part_mm"] >= 25.0
+    req = parse_request({**GOOD, "machine": profile})
+    assert req.machine.max_spindle_rpm == profile["max_spindle_rpm"]

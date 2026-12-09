@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use aberp_cam_wrapper::{CamError, CamRequest, CamRunner, Drill, MachineProfile};
 
-const PINNED: &str = "27.1.0 20261209 (Git shallow)";
+const PINNED: &str = aberp_cam_wrapper::PINNED_FREECAD_VERSION;
 const PROGRAM: &str = "%\nO1001 (JOB)\nM30\n%\n";
 // sha256 of PROGRAM
 fn program_sha() -> String {
@@ -242,4 +242,6 @@ fn real_freecad_drills_the_four_hole_plate() {
     assert!(program.starts_with("%\nO1001"));
     assert!(program.contains("G0 G43 Z22.000 H5"));
     assert!(program.trim_end().ends_with("M30\n%"));
+    // The Rust checker (D13) agrees with the Python one on the real output.
+    assert!(aberp_cam_wrapper::fanuc_check::check_program(&program, 1001).is_empty());
 }

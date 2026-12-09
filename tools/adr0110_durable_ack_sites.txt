@@ -136,3 +136,6 @@ apps/aberp/src/recover_from_nav.rs	run	"chain reconstructed" — the LOCAL recor
 apps/aberp/src/mark_abandoned.rs	run	"mark-abandoned OK" (terminal; the sequence is never reused)
 apps/aberp/src/request_technical_annulment.rs	run	"request-technical-annulment" — the decision to withdraw a filed submission
 apps/aberp/src/demo_seed.rs	run	demo-seed durability — a power loss between the seed and first launch still boots a seeded tenant
+
+# ── ADR-0129 P1 — CNC program ceremony ─────────────────────────────────────
+apps/aberp/src/cam_programs.rs	transition	CNC program dry run / release / first article / withdraw — a release is reported only once it is on disk
