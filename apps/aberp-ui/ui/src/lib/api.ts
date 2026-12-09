@@ -6502,6 +6502,48 @@ export interface CamMachineProfile {
   max_spindle_rpm: number;
   clearance_above_part_mm: number;
   verified: boolean;
+  /** Cycle-time estimate inputs (D22), placeholders until measured. */
+  rapid_mm_min: number;
+  tool_change_s: number;
+}
+
+/** D22 — estimate read off the posted program; never an actual. */
+export interface CamCycleTime {
+  total_s: number;
+  rapid_s: number;
+  feed_s: number;
+  dwell_s: number;
+  tool_change_s: number;
+  tool_changes: number;
+  feed_moves_without_f: number;
+}
+
+/** D19 — a tool in the shop's library (`aberp::cam_tools::CamTool`). */
+export interface CamTool {
+  tool_id: string;
+  tool_number: number;
+  kind: string;
+  diameter_mm: number;
+  point_angle_deg: number;
+  spindle_rpm: number;
+  feed_mm_min: number;
+  peck_depth_mm: number | null;
+  description: string;
+  active: boolean;
+  updated_by: string;
+  updated_at_utc: string;
+}
+
+export interface CamToolInput {
+  tool_number: number;
+  kind: string;
+  diameter_mm: number;
+  point_angle_deg: number;
+  spindle_rpm: number;
+  feed_mm_min: number;
+  peck_depth_mm: number | null;
+  description: string;
+  active: boolean;
 }
 
 export interface CamMachineInfo {
@@ -6556,6 +6598,7 @@ export interface CamProgram {
   state: CamState;
   created_by: string;
   created_at_utc: string;
+  cycle_time: CamCycleTime | null;
 }
 
 export interface CamProgramEvent {
@@ -6578,7 +6621,8 @@ export interface CamGenerateBody {
   step_base64: string;
   program_number: number;
   through_breakthrough_mm: number;
-  drills: CamDrill[];
+  /** T numbers from the tool library (D20); empty = every active drill. */
+  tool_numbers: number[];
   work_order_id: string | null;
 }
 
@@ -6601,6 +6645,18 @@ export type CamStepBody =
       body: { passed: boolean; inspection_ref: string; notes: string };
     }
   | { step: "withdraw"; body: { reason: string } };
+
+export async function listCamTools(): Promise<CamTool[]> {
+  return invoke<CamTool[]>("list_cam_tools");
+}
+
+/** Create (no id) or update a tool. Tools are never deleted (D19). */
+export async function saveCamTool(
+  id: string | null,
+  body: CamToolInput,
+): Promise<CamTool> {
+  return invoke<CamTool>("save_cam_tool", { id, body });
+}
 
 export async function getCamMachine(): Promise<CamMachineInfo> {
   return invoke<CamMachineInfo>("cam_machine");

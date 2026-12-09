@@ -5,14 +5,16 @@ import {
   bytesToBase64,
   camDownloadName,
   camActions,
-  drillProblems,
+  duplicateDiameters,
   dryRunMissing,
   emptyDryRun,
   isEditionRefusal,
   isProduction,
   isStepFileName,
-  newDrill,
+  formatDuration,
+  newTool,
   shortSha,
+  toolProblems,
 } from "./cam-programs";
 
 describe("camActions mirrors the D8 state machine", () => {
@@ -66,26 +68,37 @@ describe("dryRunMissing", () => {
   });
 });
 
-describe("drillProblems", () => {
+describe("toolProblems", () => {
   it("accepts a sensible drill", () => {
-    expect(drillProblems([newDrill(5)], 8000)).toEqual([]);
+    expect(toolProblems(newTool(5), 8000)).toEqual([]);
   });
 
-  it("refuses an empty list, duplicates and an over-limit spindle", () => {
-    expect(drillProblems([], 8000)).toEqual(["add at least one drill"]);
-    const p = drillProblems(
-      [newDrill(5), { ...newDrill(5), spindle_rpm: 9000 }],
-      8000,
-    );
-    expect(p).toContain("drill 2: tool T5 is listed twice");
-    expect(p).toContain("drill 2: two drills share Ø8 mm");
-    expect(p).toContain("drill 2: spindle speed must be 1 to 8000 rpm");
-  });
-
-  it("allows no peck but refuses a zero peck", () => {
-    expect(drillProblems([{ ...newDrill(1), peck_depth_mm: 0 }], 8000)).toEqual([
-      "drill 1: peck depth must be above 0, or empty for no peck",
+  it("refuses an over-limit spindle, a zero peck and parentheses", () => {
+    expect(toolProblems({ ...newTool(5), spindle_rpm: 9000 }, 8000)).toEqual([
+      "spindle speed must be 1 to 8000 rpm (the machine limit)",
     ]);
+    expect(toolProblems({ ...newTool(1), peck_depth_mm: 0 }, 8000)).toEqual([
+      "peck depth must be above 0, or empty for no peck",
+    ]);
+    expect(toolProblems({ ...newTool(1), description: "a (b)" }, 8000)).toHaveLength(1);
+    expect(toolProblems({ ...newTool(0) }, 8000)).toEqual(["tool number must be 1 to 999"]);
+  });
+});
+
+describe("duplicateDiameters", () => {
+  it("finds repeated diameters", () => {
+    const t = (n: number, d: number) =>
+      ({ ...newTool(n), diameter_mm: d, tool_id: `t${n}`, updated_by: "", updated_at_utc: "" });
+    expect(duplicateDiameters([t(1, 8), t(2, 6), t(3, 8)])).toEqual([8]);
+    expect(duplicateDiameters([t(1, 8), t(2, 6)])).toEqual([]);
+  });
+});
+
+describe("formatDuration", () => {
+  it("formats seconds and minutes", () => {
+    expect(formatDuration(42.4)).toBe("42 s");
+    expect(formatDuration(65)).toBe("1 min 05 s");
+    expect(formatDuration(-3)).toBe("0 s");
   });
 });
 

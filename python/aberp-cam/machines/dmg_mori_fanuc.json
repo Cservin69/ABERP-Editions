@@ -1,8 +1,10 @@
 {
-  "_comment": "ADR-0129 D12. DMG Mori with Fanuc control. PLACEHOLDER values, not read off the real machine: 8000 rpm is below every current DMG Mori vertical's spindle limit, 25 mm clearance is generous. verified=false makes every dry run confirm the limits on the control before a release. Enter the real values and set verified=true together.",
+  "_comment": "ADR-0129 D12. DMG Mori with Fanuc control. PLACEHOLDER values, not read off the real machine: 8000 rpm is below every current DMG Mori vertical's spindle limit, 25 mm clearance is generous. verified=false makes every dry run confirm the limits on the control before a release. Enter the real values and set verified=true together. rapid_mm_min and tool_change_s feed only the cycle-time ESTIMATE (D22); placeholders, slower than the real machine.",
   "name": "DMG MORI FANUC",
   "control": "fanuc",
   "max_spindle_rpm": 8000,
   "clearance_above_part_mm": 25.0,
-  "verified": false
+  "verified": false,
+  "rapid_mm_min": 24000.0,
+  "tool_change_s": 8.0
 }

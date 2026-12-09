@@ -139,3 +139,4 @@ apps/aberp/src/demo_seed.rs	run	demo-seed durability — a power loss between th
 
 # ── ADR-0129 P1 — CNC program ceremony ─────────────────────────────────────
 apps/aberp/src/cam_programs.rs	transition	CNC program dry run / release / first article / withdraw — a release is reported only once it is on disk
+apps/aberp/src/cam_tools.rs	save_tool	CNC tool library create / update — drafts are made from these rows

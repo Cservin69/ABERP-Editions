@@ -4,7 +4,13 @@
 // `next_state` table, used only to choose which buttons to show; the server
 // refuses anything else, and its message is what the screen displays.
 
-import type { CamDrill, CamDryRunBody, CamProgram, CamState } from "./api";
+import type {
+  CamDryRunBody,
+  CamProgram,
+  CamState,
+  CamTool,
+  CamToolInput,
+} from "./api";
 
 export type CamAction =
   | "dry-run"
@@ -79,43 +85,54 @@ export function emptyDryRun(): CamDryRunBody {
   };
 }
 
-/** Problems with the drill list before it goes to FreeCAD; empty when fine.
- * The runner checks all of this too; this only saves a FreeCAD run. */
-export function drillProblems(drills: CamDrill[], maxRpm: number): string[] {
+/** Problems with a tool before it is saved; empty when fine. Mirrors
+ * `cam_tools::validate` (the server checks again). */
+export function toolProblems(t: CamToolInput, maxRpm: number): string[] {
   const out: string[] = [];
-  if (drills.length === 0) out.push("add at least one drill");
-  const tools = new Set<number>();
-  const diameters = new Set<number>();
-  drills.forEach((d, i) => {
-    const n = `drill ${i + 1}`;
-    if (!Number.isInteger(d.tool_number) || d.tool_number < 1)
-      out.push(`${n}: tool number must be a whole number from 1`);
-    if (tools.has(d.tool_number)) out.push(`${n}: tool T${d.tool_number} is listed twice`);
-    tools.add(d.tool_number);
-    if (!(d.diameter_mm > 0)) out.push(`${n}: diameter must be above 0`);
-    if (diameters.has(d.diameter_mm))
-      out.push(`${n}: two drills share Ø${d.diameter_mm} mm`);
-    diameters.add(d.diameter_mm);
-    if (!(d.point_angle_deg > 0 && d.point_angle_deg < 180))
-      out.push(`${n}: point angle must be between 0 and 180°`);
-    if (!(d.spindle_rpm > 0) || d.spindle_rpm > maxRpm)
-      out.push(`${n}: spindle speed must be 1 to ${maxRpm} rpm`);
-    if (!(d.feed_mm_min > 0)) out.push(`${n}: feed must be above 0`);
-    if (d.peck_depth_mm !== null && !(d.peck_depth_mm > 0))
-      out.push(`${n}: peck depth must be above 0, or empty for no peck`);
-  });
+  if (!Number.isInteger(t.tool_number) || t.tool_number < 1 || t.tool_number > 999)
+    out.push("tool number must be 1 to 999");
+  if (!(t.diameter_mm > 0 && t.diameter_mm <= 100))
+    out.push("diameter must be above 0 and at most 100 mm");
+  if (!(t.point_angle_deg > 0 && t.point_angle_deg < 180))
+    out.push("point angle must be between 0 and 180°");
+  if (!(t.spindle_rpm > 0) || t.spindle_rpm > maxRpm)
+    out.push(`spindle speed must be 1 to ${maxRpm} rpm (the machine limit)`);
+  if (!(t.feed_mm_min > 0)) out.push("feed must be above 0");
+  if (t.peck_depth_mm !== null && !(t.peck_depth_mm > 0))
+    out.push("peck depth must be above 0, or empty for no peck");
+  if (t.description.length > 200 || /[()]/.test(t.description))
+    out.push("description: at most 200 characters, no parentheses");
   return out;
 }
 
-export function newDrill(toolNumber: number): CamDrill {
+export function newTool(toolNumber: number): CamToolInput {
   return {
     tool_number: toolNumber,
+    kind: "drill",
     diameter_mm: 8,
     point_angle_deg: 118,
     spindle_rpm: 2000,
     feed_mm_min: 120,
     peck_depth_mm: null,
+    description: "",
+    active: true,
   };
+}
+
+/** Active drills whose diameters repeat: the runner refuses a request that
+ * offers two drills of one size, so the picker warns first. */
+export function duplicateDiameters(tools: CamTool[]): number[] {
+  const seen = new Map<number, number>();
+  for (const t of tools) seen.set(t.diameter_mm, (seen.get(t.diameter_mm) ?? 0) + 1);
+  return [...seen.entries()].filter(([, n]) => n > 1).map(([d]) => d).sort((x, y) => x - y);
+}
+
+/** `1 min 05 s`, `42 s` — for an estimate, whole seconds are enough. */
+export function formatDuration(totalSeconds: number): string {
+  const s = Math.max(0, Math.round(totalSeconds));
+  const m = Math.floor(s / 60);
+  const rest = s % 60;
+  return m === 0 ? `${rest} s` : `${m} min ${String(rest).padStart(2, "0")} s`;
 }
 
 /** Base64 of a file's bytes, chunked so a large STEP does not blow the

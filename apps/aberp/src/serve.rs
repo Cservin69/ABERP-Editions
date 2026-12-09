@@ -4397,6 +4397,7 @@ pub fn ensure_all_tenant_schemas(conn: &mut Connection, tenant: &str) -> anyhow:
     crate::purchasing::ensure_schema(conn)?;
     crate::quality::ensure_schema(conn)?;
     crate::cam_programs::ensure_schema(conn)?;
+    crate::cam_tools::ensure_schema(conn)?;
     crate::quote_calibration::ensure_schema(conn)?;
     crate::quote_pricing_jobs::ensure_schema(conn)?;
     crate::quoting_gear_processes::ensure_schema(conn)?;
@@ -5023,6 +5024,12 @@ pub fn build_router(state: AppState) -> Router {
             post(handle_cam_first_article),
         )
         .route("/api/cam/programs/:id/withdraw", post(handle_cam_withdraw))
+        // ADR-0129 P2a — the tool library (D19).
+        .route(
+            "/api/cam/tools",
+            get(handle_list_cam_tools).post(handle_create_cam_tool),
+        )
+        .route("/api/cam/tools/:id", put(handle_update_cam_tool))
         .route(
             "/api/material-traceability",
             get(handle_material_traceability),
@@ -28541,6 +28548,97 @@ async fn handle_cam_withdraw(
     })
     .await;
     cam_program_response("cam_withdraw", StatusCode::OK, r)
+}
+
+// ── ADR-0129 P2a — the CAM tool library (D19–D21) ──
+
+/// `GET /api/cam/tools` — every tool, active or not, by T number.
+async fn handle_list_cam_tools(headers: HeaderMap, State(state): State<AppState>) -> Response {
+    cam_preamble!(headers, state, "list CAM tools");
+    let st = state.clone();
+    let r = tokio::task::spawn_blocking(move || -> Result<_> {
+        let conn = st.db.read().map_err(|e| anyhow!("shared reader: {e}"))?;
+        crate::cam_tools::ensure_schema(&conn)?;
+        crate::cam_tools::list_tools(&conn, st.tenant.as_str())
+    })
+    .await;
+    match r {
+        Ok(Ok(rows)) => (StatusCode::OK, Json(rows)).into_response(),
+        Ok(Err(e)) => internal_error("list_cam_tools", e),
+        Err(je) => internal_error("list_cam_tools:join", anyhow!("{je}")),
+    }
+}
+
+async fn save_cam_tool(
+    state: AppState,
+    id: Option<String>,
+    input: crate::cam_tools::CamToolInput,
+    created: bool,
+) -> Response {
+    let st = state.clone();
+    let r = tokio::task::spawn_blocking(
+        move || -> Result<std::result::Result<crate::cam_tools::CamTool, crate::cam_tools::CamToolError>> {
+            let binary_hash = st
+                .binary_hash
+                .wait()
+                .map_err(|e| anyhow!("binary hash unavailable: {e}"))?;
+            let operator = st
+                .digital_id
+                .current_operator()
+                .map_err(|e| anyhow!("digital identity unavailable: {e}"))?;
+            let w = crate::cam_tools::ToolWriter {
+                db: &st.db,
+                tenant: st.tenant.clone(),
+                binary_hash,
+                operator: &operator.id,
+                max_spindle_rpm: crate::cam_programs::shipped_machine().max_spindle_rpm,
+            };
+            Ok(crate::cam_tools::save_tool(&w, id.as_deref(), &input))
+        },
+    )
+    .await;
+    use crate::cam_tools::CamToolError as E;
+    match r {
+        Ok(Ok(Ok(tool))) => (
+            if created {
+                StatusCode::CREATED
+            } else {
+                StatusCode::OK
+            },
+            Json(tool),
+        )
+            .into_response(),
+        Ok(Ok(Err(E::Invalid(m)))) => {
+            (StatusCode::BAD_REQUEST, Json(error_body(m))).into_response()
+        }
+        Ok(Ok(Err(E::Conflict(m)))) => (StatusCode::CONFLICT, Json(error_body(m))).into_response(),
+        Ok(Ok(Err(e @ E::NotFound(_)))) => {
+            (StatusCode::NOT_FOUND, Json(error_body(e.to_string()))).into_response()
+        }
+        Ok(Ok(Err(E::Other(e)))) | Ok(Err(e)) => internal_error("save_cam_tool", e),
+        Err(je) => internal_error("save_cam_tool:join", anyhow!("{je}")),
+    }
+}
+
+/// `POST /api/cam/tools` — add a tool to the library.
+async fn handle_create_cam_tool(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(input): Json<crate::cam_tools::CamToolInput>,
+) -> Response {
+    cam_preamble!(headers, state, "add a CAM tool");
+    save_cam_tool(state, None, input, true).await
+}
+
+/// `PUT /api/cam/tools/:id` — edit or deactivate a tool (never delete).
+async fn handle_update_cam_tool(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<crate::cam_tools::CamToolInput>,
+) -> Response {
+    cam_preamble!(headers, state, "edit a CAM tool");
+    save_cam_tool(state, Some(id), input, false).await
 }
 
 /// Query string for `GET /api/material-traceability` — exactly one of
