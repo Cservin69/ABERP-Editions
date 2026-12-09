@@ -1,8 +1,8 @@
 # ADR-0129 — FreeCAD CAM as the Defense toolpath engine (P0: drilling, Fanuc)
 
 - **Status:** Proposed (2026-12-09). Decisions D1, D2, D5 confirmed by Ervin
-  on 2026-12-09 in the CAD/CAM design proposal; D4 (who signs a release) is
-  still open and is not needed until P1.
+  on 2026-12-09 in the CAD/CAM design proposal; D4 delegated by Ervin the
+  same day ("I accept your educated decision") and written below.
 - **Deciders:** Ervin
 - **Supersedes:** ADR-0112 **Part D** (in-house toolpath roadmap). Fills the
   storage half of ADR-0014 in P1 (not in this slice).
@@ -80,11 +80,35 @@ tools for an engineer; nothing in this tree calls them.
   not the pinned one (F5). Upgrading FreeCAD is a deliberate change of the
   pin plus a re-run of the golden test.
 
-**D4 — Draft until signed (P1, open).** Every program the runner makes is a
-**draft**. Releasing one is an operator act with an e-signature and a
-recorded dry run, bound to the program's SHA-256, the part revision and the
-machine. *Who signs* is still Ervin's decision. Nothing in this slice can
-release, store or send a program.
+**D4 — Draft until signed, then proven on the first part (built in P1).**
+Every program the runner makes is a **draft**. Nothing in this slice can
+release, store or send a program. The release rule P1 builds:
+
+1. **Who signs.** A named person whose `DigitalId.scope` holds the new
+   clearance token `cam-release`, checked through ADR-0117 `authorize`. In
+   the single-operator pilot that is Ervin. No service identity
+   (ADR-0088) ever holds it: a program is never released by software.
+2. **What they sign.** The ADR-0073 e-signature ceremony over one record:
+   program SHA-256, part revision, machine, FreeCAD build, tool list with
+   T/H numbers, and the dry-run record below. Any change to the program,
+   however small, is a new SHA-256 and therefore a new draft and a new
+   signature; a release never carries over.
+3. **Dry run before signing.** Recorded on the target machine by the
+   signer: program checked in the control's graphic simulation, then run
+   with the work offset raised (air cut) in single block with rapid and
+   feed override reduced, tool lengths verified against the tool list.
+   The record names who did it, when, and on which machine.
+4. **First article before production.** A released program is
+   `released-first-article` until the first part passes inspection (the
+   existing QC / probe path, ADR-0092 / ADR-0199). Only then is it
+   `released`. A failed first article returns it to draft.
+5. **Second person when there is one.** Once a tenant has a second
+   `cam-release` holder, the person who ran the dry run may not be the
+   only signer: release then needs both. Until then one signature is
+   allowed and the record says so.
+
+The ceremony is the control; no automated check (D3) replaces it, and the
+D3 checks run again at release time against the stored bytes.
 
 **D5 — CUI and export-controlled parts never go through Claude or the
 MCPs.** They use the headless path only, under the ADR-0117 clearance check.
@@ -101,7 +125,7 @@ the first call site in P1 has it.
 | Phase | Scope | State |
 |---|---|---|
 | P0 | This ADR, `python/aberp-cam`, `crates/aberp-cam-wrapper`, Defense gate, drilling on one flat top setup, Fanuc post, golden test | this change |
-| P1 | Encrypted content-addressed artifact store (ADR-0014), routing-op binding, release ceremony (D4), SPA tab | after D4 |
+| P1 | Encrypted content-addressed artifact store (ADR-0014), routing-op binding, release ceremony and first-article state (D4), SPA tab | next |
 | P2 | Profile / pocket / adaptive from reviewed job templates; one tool library in ABERP pushed to FreeCAD; cycle time back to the quote | later |
 | P3 | MTConnect confirms the running program is the released one; probe results link to the program | later |
 
@@ -123,8 +147,7 @@ and nothing leaves the runner that fails its own checks.
 
 ## Open questions
 
-- **Q1 (D4).** Who signs a release, and is a recorded dry run enough before
-  first cut?
+- **Q1 (D4).** Closed 2026-12-09: rule written in D4.
 - **Q2.** The real DMG Mori / Fanuc machine values (model, control series,
   max spindle RPM, program-number range, safe park, tool-length-offset
   convention). The profile in `python/aberp-cam/machines/` holds `null` for
