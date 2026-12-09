@@ -125,7 +125,7 @@ the first call site in P1 has it.
 | Phase | Scope | State |
 |---|---|---|
 | P0 | This ADR, `python/aberp-cam`, `crates/aberp-cam-wrapper`, Defense gate, drilling on one flat top setup, Fanuc post, golden test | merged (PR 65) |
-| P1 | Encrypted content-addressed program store, release ceremony and first-article state (D4), API (P1a, D7–D14); SPA tab (P1b) | in progress |
+| P1 | Encrypted content-addressed program store, release ceremony and first-article state (D4), API (P1a, D7–D14, PR 66); CNC programs screen (P1b, D15–D18) | in progress |
 | P2 | Profile / pocket / adaptive from reviewed job templates; one tool library in ABERP pushed to FreeCAD; cycle time back to the quote | later |
 | P3 | MTConnect confirms the running program is the released one; probe results link to the program | later |
 
@@ -195,6 +195,29 @@ FreeCAD runs off the request thread with the P0 wrapper. The STEP is stored
 encrypted (D7) and decrypted only into the wrapper's private work directory,
 which is deleted after the run. Every CAM route calls
 `assert_cam_toolpaths_allowed` (D6) first.
+
+## P1b decision log (2026-12-09)
+
+**D15 — Where it lives.** One screen, "CNC programs", under Production
+(operational area), route `#/cnc-programs`, next to Work orders. On a
+Portable build every `/api/cam` route answers 403 and the screen shows a
+calm Defense-only notice, the same as the drilling-rates screen.
+
+**D16 — The server decides.** The screen holds no rule of its own. It shows
+the buttons the D8 state machine allows (a pure, tested copy of
+`next_state`), and every refusal it shows is the server's message. A stale
+screen can offer a step the server then refuses; it can never perform one.
+
+**D17 — You sign what you saw.** Release opens the stored program text and
+its SHA-256 in a confirmation panel; the hash sent back is the one that
+panel displayed. The dry-run form is one checkbox per D4.3 check, with the
+machine-limits box marked required while the profile is unverified. The
+STEP upload is read in the browser and sent as base64 (64 MB limit, the
+server's). Downloads keep the server's file name, so a draft always saves as
+`…_DRAFT_….nc`.
+
+**D18 — Delivery.** P1b is a PR stacked on P1a (PR 66), so it can be
+reviewed on its own and merged after it.
 
 ## Consequences
 

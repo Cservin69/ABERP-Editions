@@ -42,6 +42,8 @@ export type AppRoute =
   // S431 — Approved Vendor List (Master Data area).
   | "avl-vendors"
   | "work-orders"
+  // ADR-0129 P1b — CNC programs (Production, Defense-only).
+  | "cnc-programs"
   // D-09 — DFARS 252.204-7012 cyber-incident intake (Compliance area).
   | "cyber-incidents"
   // D-15 — the 21 CFR Part 11 e-signature ceremony (Compliance area).
@@ -166,6 +168,8 @@ export function parseRoute(hash: string): AppRoute {
       return "avl-vendors";
     case "work-orders":
       return "work-orders";
+    case "cnc-programs":
+      return "cnc-programs";
     case "qa":
       return "qa";
     case "dispatch":

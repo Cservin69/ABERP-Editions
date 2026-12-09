@@ -1,0 +1,749 @@
+<script lang="ts">
+  // ADR-0129 P1b — CNC programs screen (Production → CNC programs).
+  // Defense-only: on a Portable build every /api/cam route answers 403 and
+  // this screen shows a notice instead.
+  //
+  //   1. "+ New draft": pick a STEP file, list the drills on the machine,
+  //      FreeCAD makes a DRAFT Fanuc drilling program.
+  //   2. Select a program: its holes, the bores it does NOT drill, its
+  //      history, and the steps the D8 state machine allows next.
+  //   3. Dry run → Release (shows the stored program and its SHA-256; the
+  //      hash shown is the hash signed, D17) → First article → Released.
+  //
+  // D16: nothing is decided here. Buttons follow `camActions`; every
+  // refusal shown is the server's own message.
+
+  import { onMount } from "svelte";
+  import {
+    camProgramStep,
+    downloadCamProgramText,
+    generateCamProgram,
+    getCamMachine,
+    getCamProgram,
+    listCamPrograms,
+    type CamDrill,
+    type CamDryRunBody,
+    type CamMachineInfo,
+    type CamProgram,
+    type CamProgramDetail,
+  } from "../lib/api";
+  import {
+    MAX_STEP_BYTES,
+    bytesToBase64,
+    camActions,
+    camDownloadName,
+    camStateLabel,
+    drillProblems,
+    dryRunMissing,
+    emptyDryRun,
+    isEditionRefusal,
+    isStepFileName,
+    newDrill,
+    shortSha,
+    type CamAction,
+  } from "../lib/cam-programs";
+
+  let rows: CamProgram[] = $state([]);
+  let machine = $state<CamMachineInfo | null>(null);
+  let loadState: "loading" | "loaded" | "error" | "unavailable" = $state("loading");
+  let loadError: string | null = $state(null);
+
+  let selected = $state<CamProgramDetail | null>(null);
+  let detailError: string | null = $state(null);
+
+  // ── New draft ──
+  let creating = $state(false);
+  let stepFile: File | null = $state(null);
+  let programNumber = $state(1001);
+  let breakthrough = $state(1.0);
+  let workOrderId = $state("");
+  let drills: CamDrill[] = $state([newDrill(1)]);
+  let generating = $state(false);
+  let generateError: string | null = $state(null);
+
+  // ── Ceremony step ──
+  let activeStep: CamAction | null = $state(null);
+  let stepBusy = $state(false);
+  let stepError: string | null = $state(null);
+  let dryRun: CamDryRunBody = $state(emptyDryRun());
+  let programText: string | null = $state(null);
+  let faPassed = $state(true);
+  let faRef = $state("");
+  let faNotes = $state("");
+  let withdrawReason = $state("");
+
+  const maxRpm = $derived(machine?.machine.max_spindle_rpm ?? 0);
+  const drillIssues = $derived(drillProblems(drills, maxRpm));
+  const dryRunGaps = $derived(
+    selected ? dryRunMissing(dryRun, selected.machine_verified) : [],
+  );
+
+  onMount(() => {
+    void load();
+  });
+
+  function message(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
+  }
+
+  async function load() {
+    loadState = "loading";
+    loadError = null;
+    try {
+      [machine, rows] = await Promise.all([getCamMachine(), listCamPrograms()]);
+      loadState = "loaded";
+    } catch (err: unknown) {
+      const m = message(err);
+      if (isEditionRefusal(m)) {
+        loadState = "unavailable";
+      } else {
+        loadState = "error";
+        loadError = m;
+      }
+    }
+  }
+
+  async function select(id: string) {
+    detailError = null;
+    closeStep();
+    try {
+      selected = await getCamProgram(id);
+    } catch (err: unknown) {
+      detailError = message(err);
+    }
+  }
+
+  // ── New draft ──
+
+  function openCreate() {
+    creating = true;
+    selected = null;
+    generateError = null;
+  }
+
+  function onFile(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    stepFile = input.files?.[0] ?? null;
+  }
+
+  function addDrill() {
+    const next = Math.max(0, ...drills.map((d) => d.tool_number)) + 1;
+    drills = [...drills, newDrill(next)];
+  }
+
+  function removeDrill(i: number) {
+    drills = drills.filter((_, j) => j !== i);
+  }
+
+  async function generate(event: SubmitEvent) {
+    event.preventDefault();
+    generateError = null;
+    if (!stepFile) {
+      generateError = "choose a STEP file";
+      return;
+    }
+    if (!isStepFileName(stepFile.name)) {
+      generateError = "the part must be a STEP file (.step or .stp)";
+      return;
+    }
+    if (stepFile.size > MAX_STEP_BYTES) {
+      generateError = "the STEP file is larger than 64 MB";
+      return;
+    }
+    if (drillIssues.length > 0) {
+      generateError = drillIssues.join("; ");
+      return;
+    }
+    generating = true;
+    try {
+      const bytes = new Uint8Array(await stepFile.arrayBuffer());
+      const p = await generateCamProgram({
+        step_filename: stepFile.name,
+        step_base64: bytesToBase64(bytes),
+        program_number: programNumber,
+        through_breakthrough_mm: breakthrough,
+        drills: drills.map((d) => ({ ...d })),
+        work_order_id: workOrderId.trim() || null,
+      });
+      creating = false;
+      await load();
+      await select(p.program_id);
+    } catch (err: unknown) {
+      generateError = message(err);
+    } finally {
+      generating = false;
+    }
+  }
+
+  // ── Ceremony ──
+
+  async function openStep(step: CamAction) {
+    stepError = null;
+    activeStep = step;
+    if (step === "dry-run") {
+      dryRun = emptyDryRun();
+    } else if (step === "release" && selected) {
+      programText = null;
+      try {
+        programText = await downloadCamProgramText(selected.program_id);
+      } catch (err: unknown) {
+        stepError = message(err);
+      }
+    } else if (step === "first-article") {
+      faPassed = true;
+      faRef = "";
+      faNotes = "";
+    } else if (step === "withdraw") {
+      withdrawReason = "";
+    }
+  }
+
+  function closeStep() {
+    activeStep = null;
+    stepError = null;
+    programText = null;
+  }
+
+  async function runStep() {
+    if (!selected || activeStep === null) return;
+    const id = selected.program_id;
+    stepBusy = true;
+    stepError = null;
+    try {
+      if (activeStep === "dry-run") {
+        await camProgramStep(id, { step: "dry-run", body: { ...dryRun } });
+      } else if (activeStep === "release") {
+        // D17 — sign the hash this panel showed, not a fresh read.
+        await camProgramStep(id, {
+          step: "release",
+          body: { program_sha256: selected.program_sha256 },
+        });
+      } else if (activeStep === "first-article") {
+        await camProgramStep(id, {
+          step: "first-article",
+          body: { passed: faPassed, inspection_ref: faRef, notes: faNotes },
+        });
+      } else {
+        await camProgramStep(id, {
+          step: "withdraw",
+          body: { reason: withdrawReason },
+        });
+      }
+      closeStep();
+      await load();
+      await select(id);
+    } catch (err: unknown) {
+      stepError = message(err);
+    } finally {
+      stepBusy = false;
+    }
+  }
+
+  async function saveProgram() {
+    if (!selected) return;
+    try {
+      const text = await downloadCamProgramText(selected.program_id);
+      const name = camDownloadName(selected);
+      const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (err: unknown) {
+      detailError = message(err);
+    }
+  }
+
+  const stepLabels: Record<CamAction, string> = {
+    "dry-run": "Record dry run",
+    release: "Sign release",
+    "first-article": "Record first article",
+    withdraw: "Withdraw",
+  };
+</script>
+
+<section class="page" aria-labelledby="page-title">
+  <header class="page__head">
+    <div class="page__head-row">
+      <h2 id="page-title" class="page__title">CNC programs</h2>
+      {#if loadState === "loaded"}
+        <button type="button" class="page__primary" onclick={openCreate}>
+          + New draft
+        </button>
+      {/if}
+    </div>
+    <p class="page__lede">
+      Drilling programs made by FreeCAD from a STEP part. A new program is a
+      <strong>draft</strong> and must not run on a machine. It becomes
+      <strong>released</strong> only after a recorded dry run, a signed release
+      and a first article that passed inspection (ADR-0129).
+    </p>
+    {#if machine && !machine.machine.verified}
+      <p class="state state--warn" role="note">
+        The machine profile <strong>{machine.machine.name}</strong> holds
+        placeholder limits ({machine.machine.max_spindle_rpm} rpm,
+        {machine.machine.clearance_above_part_mm} mm clearance) that were not
+        read off the real machine. Every dry run must confirm the limits on the
+        control.
+      </p>
+    {/if}
+  </header>
+
+  {#if loadState === "loading"}
+    <p class="state">Loading…</p>
+  {:else if loadState === "unavailable"}
+    <p class="state state--muted">
+      CNC program generation is a Defense-only capability and is not part of
+      this edition.
+    </p>
+  {:else if loadState === "error"}
+    <p class="state state--error">Could not load programs: {loadError}</p>
+  {:else}
+    {#if creating}
+      <form class="panel" onsubmit={generate} aria-label="New draft program">
+        <h3>New draft</h3>
+        <label class="field">
+          STEP file
+          <input type="file" accept=".step,.stp" onchange={onFile} />
+        </label>
+        <div class="row">
+          <label class="field">
+            Program number (O)
+            <input type="number" min="1" max="9999" bind:value={programNumber} />
+          </label>
+          <label class="field">
+            Through-hole breakthrough (mm)
+            <input type="number" min="0.2" max="5" step="0.1" bind:value={breakthrough} />
+          </label>
+          <label class="field">
+            Work order (optional)
+            <input type="text" bind:value={workOrderId} />
+          </label>
+        </div>
+        <table class="grid">
+          <thead>
+            <tr>
+              <th class="num">T</th>
+              <th class="num">Ø mm</th>
+              <th class="num">Point °</th>
+              <th class="num">rpm</th>
+              <th class="num">Feed mm/min</th>
+              <th class="num">Peck mm</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each drills as d, i (i)}
+              <tr>
+                <td><input class="n" type="number" min="1" bind:value={d.tool_number} /></td>
+                <td><input class="n" type="number" step="0.01" bind:value={d.diameter_mm} /></td>
+                <td><input class="n" type="number" bind:value={d.point_angle_deg} /></td>
+                <td><input class="n" type="number" bind:value={d.spindle_rpm} /></td>
+                <td><input class="n" type="number" bind:value={d.feed_mm_min} /></td>
+                <td>
+                  <input
+                    class="n"
+                    type="number"
+                    step="0.1"
+                    value={d.peck_depth_mm ?? ""}
+                    oninput={(e) => {
+                      const v = (e.currentTarget as HTMLInputElement).value;
+                      d.peck_depth_mm = v === "" ? null : Number(v);
+                    }}
+                  />
+                </td>
+                <td>
+                  <button type="button" class="link link--danger" onclick={() => removeDrill(i)}>
+                    Remove
+                  </button>
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+        <button type="button" class="link" onclick={addDrill}>+ Add drill</button>
+        {#if drillIssues.length > 0}
+          <ul class="issues">
+            {#each drillIssues as issue (issue)}<li>{issue}</li>{/each}
+          </ul>
+        {/if}
+        {#if generateError !== null}
+          <p class="state state--error">{generateError}</p>
+        {/if}
+        <div class="buttons">
+          <button type="submit" class="page__primary" disabled={generating}>
+            {generating ? "FreeCAD is working…" : "Make draft"}
+          </button>
+          <button type="button" class="link" onclick={() => (creating = false)}>Cancel</button>
+        </div>
+      </form>
+    {/if}
+
+    {#if rows.length === 0}
+      <p class="state">No programs yet. Make a draft from a STEP part.</p>
+    {:else}
+      <table class="grid">
+        <thead>
+          <tr>
+            <th>Program</th>
+            <th>Part</th>
+            <th>State</th>
+            <th>Hash</th>
+            <th>Machine</th>
+            <th>Made</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each rows as p (p.program_id)}
+            <tr
+              class:selected={selected?.program_id === p.program_id}
+              class:draft={p.state !== "released"}
+              onclick={() => select(p.program_id)}
+            >
+              <td><button type="button" class="link">O{p.program_number}</button></td>
+              <td>{p.step_filename}</td>
+              <td><span class="badge badge--{p.state}">{camStateLabel(p.state)}</span></td>
+              <td class="mono">{shortSha(p.program_sha256)}</td>
+              <td>{p.machine_name}</td>
+              <td class="muted">{p.created_at_utc.slice(0, 16).replace("T", " ")}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {/if}
+
+    {#if detailError !== null}
+      <p class="state state--error">{detailError}</p>
+    {/if}
+
+    {#if selected}
+      <article class="panel" aria-label="Program detail">
+        <h3>
+          O{selected.program_number} · {selected.step_filename}
+          <span class="badge badge--{selected.state}">{camStateLabel(selected.state)}</span>
+        </h3>
+        {#if selected.state !== "released"}
+          <p class="state state--warn">Not released: do not run this program for production.</p>
+        {/if}
+        <p class="mono small">SHA-256 {selected.program_sha256}</p>
+        <p class="small muted">
+          FreeCAD {selected.freecad_version} · {selected.machine_name}
+          {selected.machine_verified ? "" : "(placeholder limits)"}
+          {#if selected.work_order_id} · work order {selected.work_order_id}{/if}
+        </p>
+
+        <h4>Holes drilled ({selected.holes.length})</h4>
+        <table class="grid">
+          <thead>
+            <tr>
+              <th class="num">X</th><th class="num">Y</th><th class="num">Ø</th>
+              <th>Kind</th><th class="num">T</th><th class="num">Tip Z</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each selected.holes as h, i (i)}
+              <tr>
+                <td class="num">{h.x}</td><td class="num">{h.y}</td>
+                <td class="num">{h.diameter_mm}</td>
+                <td>{h.through ? "through" : "blind"}</td>
+                <td class="num">T{h.tool_number}</td>
+                <td class="num">{h.tip_z.toFixed(3)}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+        {#if selected.bores_not_drilled.length > 0}
+          <p class="state state--warn">
+            {selected.bores_not_drilled.length} bore(s) in this part are NOT in the program
+            (side holes or holes from below). This program is not the whole part.
+          </p>
+        {/if}
+
+        <div class="buttons">
+          <button type="button" class="link" onclick={saveProgram}>Save program file</button>
+          {#each camActions(selected.state) as step (step)}
+            <button
+              type="button"
+              class={step === "withdraw" ? "link link--danger" : "page__primary"}
+              onclick={() => openStep(step)}
+            >
+              {stepLabels[step]}
+            </button>
+          {/each}
+        </div>
+
+        {#if activeStep === "dry-run"}
+          <div class="step" aria-label="Dry run">
+            <h4>Dry run on the machine</h4>
+            <label class="field">
+              Machine (as named in the shop)
+              <input type="text" bind:value={dryRun.machine} />
+            </label>
+            <label><input type="checkbox" bind:checked={dryRun.graphic_check} /> Checked in the control's graphic simulation</label>
+            <label><input type="checkbox" bind:checked={dryRun.air_cut} /> Ran as an air cut, work offset raised</label>
+            <label><input type="checkbox" bind:checked={dryRun.single_block_reduced_overrides} /> Single block, rapid and feed override reduced</label>
+            <label><input type="checkbox" bind:checked={dryRun.tool_lengths_checked} /> Tool lengths on the control match the tool list</label>
+            <label>
+              <input type="checkbox" bind:checked={dryRun.machine_limits_checked} />
+              Spindle limit and clearance checked on the control
+              {#if !selected.machine_verified}<strong>(required: placeholder limits)</strong>{/if}
+            </label>
+            <label class="field">
+              Notes
+              <textarea rows="2" bind:value={dryRun.notes}></textarea>
+            </label>
+            {#if dryRunGaps.length > 0}
+              <p class="small muted">Still needed: {dryRunGaps.join(", ")}</p>
+            {/if}
+          </div>
+        {:else if activeStep === "release"}
+          <div class="step" aria-label="Sign release">
+            <h4>Sign the release of this exact program</h4>
+            <p class="small">
+              You are signing program SHA-256
+              <span class="mono">{selected.program_sha256}</span>. Any change to
+              the program makes a new draft that needs its own dry run and
+              signature.
+            </p>
+            {#if programText !== null}
+              <pre class="program">{programText}</pre>
+            {:else if stepError === null}
+              <p class="state">Loading the stored program…</p>
+            {/if}
+          </div>
+        {:else if activeStep === "first-article"}
+          <div class="step" aria-label="First article">
+            <h4>First article</h4>
+            <label><input type="radio" bind:group={faPassed} value={true} /> Passed inspection</label>
+            <label><input type="radio" bind:group={faPassed} value={false} /> Failed (back to draft)</label>
+            <label class="field">
+              Inspection reference
+              <input type="text" bind:value={faRef} placeholder="QC inspection or report id" />
+            </label>
+            <label class="field">
+              Notes
+              <textarea rows="2" bind:value={faNotes}></textarea>
+            </label>
+          </div>
+        {:else if activeStep === "withdraw"}
+          <div class="step" aria-label="Withdraw">
+            <h4>Withdraw to draft</h4>
+            <label class="field">
+              Reason
+              <input type="text" bind:value={withdrawReason} />
+            </label>
+          </div>
+        {/if}
+
+        {#if activeStep !== null}
+          {#if stepError !== null}
+            <p class="state state--error">{stepError}</p>
+          {/if}
+          <div class="buttons">
+            <button
+              type="button"
+              class="page__primary"
+              disabled={stepBusy ||
+                (activeStep === "dry-run" && dryRunGaps.length > 0) ||
+                (activeStep === "release" && programText === null)}
+              onclick={runStep}
+            >
+              {stepBusy ? "Working…" : stepLabels[activeStep]}
+            </button>
+            <button type="button" class="link" onclick={closeStep}>Cancel</button>
+          </div>
+        {/if}
+
+        <h4>History</h4>
+        {#if selected.events.length === 0}
+          <p class="small muted">Draft made by {selected.created_by} at {selected.created_at_utc}.</p>
+        {:else}
+          <ol class="history">
+            <li class="small">Draft made by {selected.created_by} at {selected.created_at_utc}</li>
+            {#each selected.events as ev (ev.event_id)}
+              <li class="small">
+                {ev.action.replaceAll("_", " ")}: {ev.from_state} → {ev.to_state}, by
+                {ev.operator_user_id} at {ev.at_utc}
+              </li>
+            {/each}
+          </ol>
+        {/if}
+      </article>
+    {/if}
+  {/if}
+</section>
+
+<style>
+  .page {
+    padding: var(--space-4) var(--space-5);
+    color: var(--color-text-primary);
+  }
+  .page__head-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+  .page__title {
+    margin: 0;
+    font-size: var(--type-size-lg);
+    font-weight: 500;
+    color: var(--color-text-strong);
+  }
+  .page__lede {
+    margin: var(--space-2) 0 var(--space-3) 0;
+    max-width: 64ch;
+    font-size: var(--type-size-sm);
+    color: var(--color-text-secondary);
+  }
+  .page__primary {
+    padding: var(--space-2) var(--space-4);
+    background: var(--color-signal-positive, var(--color-text-strong));
+    color: var(--color-surface-base, white);
+    border: 0;
+    border-radius: var(--radius-sm);
+    font-size: var(--type-size-sm);
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .page__primary:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .panel {
+    margin: var(--space-4) 0;
+    padding: var(--space-4);
+    border: 1px solid var(--color-surface-divider);
+    border-radius: var(--radius-sm);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+  .panel h3,
+  .panel h4 {
+    margin: var(--space-2) 0 0 0;
+    color: var(--color-text-strong);
+    font-weight: 500;
+  }
+  .row,
+  .buttons {
+    display: flex;
+    gap: var(--space-3);
+    flex-wrap: wrap;
+    align-items: end;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    font-size: var(--type-size-sm);
+  }
+  .step {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: var(--space-3);
+    background: var(--color-surface-raised, transparent);
+    border-left: 3px solid var(--color-signal-warning, var(--color-surface-divider));
+    font-size: var(--type-size-sm);
+  }
+  .grid {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--type-size-sm);
+  }
+  .grid th,
+  .grid td {
+    text-align: left;
+    padding: var(--space-2) var(--space-3);
+    border-bottom: 1px solid var(--color-surface-divider);
+  }
+  .grid th {
+    color: var(--color-text-muted);
+    font-weight: 600;
+    font-size: var(--type-size-xs);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .grid .num {
+    text-align: right;
+  }
+  tbody tr {
+    cursor: pointer;
+  }
+  tr.selected {
+    background: var(--color-surface-raised, rgba(127, 127, 127, 0.12));
+  }
+  input.n {
+    width: 6em;
+  }
+  .badge {
+    display: inline-block;
+    padding: 0 var(--space-2);
+    border-radius: var(--radius-sm);
+    font-size: var(--type-size-xs);
+    border: 1px solid var(--color-surface-divider);
+  }
+  .badge--released {
+    border-color: var(--color-signal-positive, currentColor);
+    color: var(--color-signal-positive, inherit);
+  }
+  .badge--draft,
+  .badge--dry_run_recorded,
+  .badge--released_first_article {
+    border-color: var(--color-signal-warning, currentColor);
+    color: var(--color-signal-warning, inherit);
+  }
+  .mono {
+    font-family: var(--type-family-mono, ui-monospace, monospace);
+  }
+  .small {
+    font-size: var(--type-size-xs);
+  }
+  .muted {
+    color: var(--color-text-muted);
+  }
+  .program {
+    max-height: 320px;
+    overflow: auto;
+    padding: var(--space-3);
+    background: var(--color-surface-base);
+    border: 1px solid var(--color-surface-divider);
+    font-family: var(--type-family-mono, ui-monospace, monospace);
+    font-size: var(--type-size-xs);
+  }
+  .issues {
+    margin: 0;
+    color: var(--color-signal-negative, inherit);
+    font-size: var(--type-size-xs);
+  }
+  .history {
+    margin: 0;
+    padding-left: var(--space-4);
+  }
+  .state {
+    font-size: var(--type-size-sm);
+  }
+  .state--muted {
+    color: var(--color-text-muted);
+  }
+  .state--error {
+    color: var(--color-signal-negative, inherit);
+  }
+  .state--warn {
+    color: var(--color-signal-warning, inherit);
+  }
+  .link {
+    background: none;
+    border: 0;
+    padding: 0;
+    color: var(--color-text-link, inherit);
+    text-decoration: underline;
+    cursor: pointer;
+    font-size: var(--type-size-sm);
+  }
+  .link--danger {
+    color: var(--color-signal-negative, inherit);
+  }
+</style>

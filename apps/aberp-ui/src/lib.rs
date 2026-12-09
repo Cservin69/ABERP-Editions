@@ -362,6 +362,13 @@ pub fn run() {
             commands::update_machine_rate,
             commands::delete_machine_rate,
             // ADR-0112 Part C (D-19 C2) — Defense-gated drilling-rate catalogue CRUD.
+            // ADR-0129 P1b — CNC programs.
+            commands::cam_machine,
+            commands::list_cam_programs,
+            commands::get_cam_program,
+            commands::download_cam_program,
+            commands::generate_cam_program,
+            commands::cam_program_step,
             commands::list_drilling_rates,
             commands::create_drilling_rate,
             commands::update_drilling_rate,
