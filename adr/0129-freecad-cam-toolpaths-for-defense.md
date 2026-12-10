@@ -307,6 +307,15 @@ Each carries a plunge feed, a step down and a maximum depth.
 milling fields without a word, so the version moves and the two sides refuse
 each other. Drafts already stored are unaffected.
 
+**D31 — Standard templates until the real values arrive** (Ervin,
+2026-12-10: "use industry standard setups as mock or template"). Nobody has
+named the model, so the machine is a CMX 600 V with Fanuc, chosen as a
+common 3-axis DMG Mori: 12 000 rpm and 30 m/min are published figures; the
+8 s tool change is a guess. A button adds 11 drills and 6 end mills with
+cautious aluminium values; each is marked TEMPLATE and its T number is made
+up. A standard vice setup is shown as text and is not checked. The profile
+stays `verified: false`, so every dry run still confirms the limits.
+
 Not modelled, so for the dry run to find: the blank's real size, the vice
 and clamps, and the tool holder beyond the maximum depth.
 

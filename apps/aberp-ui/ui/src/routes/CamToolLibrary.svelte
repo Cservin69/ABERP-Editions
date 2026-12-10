@@ -3,7 +3,7 @@
   // FreeCAD is given. Tools are edited or deactivated, never deleted: programs
   // record the tools they were made with. The server validates again.
   import { saveCamTool, type CamTool, type CamToolInput } from "../lib/api";
-  import { KIND_MILL, asKind, newTool, toolProblems } from "../lib/cam-programs";
+  import { KIND_MILL, asKind, newTool, templateTools, toolProblems } from "../lib/cam-programs";
 
   let {
     tools,
@@ -32,6 +32,25 @@
     editing = { id: tool_id, input: { ...input } };
     peckText = t.peck_depth_mm === null ? "" : String(t.peck_depth_mm);
     saveError = null;
+  }
+
+  // D31: adds only what is missing: an existing T number, or a drill size the
+  // library already has, is left alone.
+  async function addTemplate() {
+    saving = true;
+    saveError = null;
+    const numbers = new Set(tools.map((t) => t.tool_number));
+    const drills = new Set(tools.filter((t) => t.kind === "drill").map((t) => t.diameter_mm));
+    try {
+      for (const t of templateTools()) {
+        if (numbers.has(t.tool_number) || (t.kind === "drill" && drills.has(t.diameter_mm))) continue;
+        onsaved(await saveCamTool(null, t));
+      }
+    } catch (err) {
+      saveError = String(err);
+    } finally {
+      saving = false;
+    }
   }
 
   async function save(e: SubmitEvent) {
@@ -63,11 +82,22 @@
   <div class="tools__head">
     <h3 id="tools-title">Tool library</h3>
     <button type="button" class="link" onclick={openNew}>+ Add tool</button>
+    <button type="button" class="link" disabled={saving} onclick={addTemplate}>+ Add standard set (template)</button>
   </div>
   <p class="small muted">
     The drills and end mills on the machine, by T number. Drafts take their tools from here. A tool
     that leaves the machine is deactivated, not deleted.
   </p>
+
+  {#if tools.some((t) => t.active && t.description.startsWith("TEMPLATE "))}
+    <p class="state state--warn">
+      Tools marked TEMPLATE hold typical values for aluminium and made-up T numbers. Match
+      each one to the tool in the machine before running a program.
+    </p>
+  {/if}
+  {#if saveError !== null && editing === null}
+    <p class="state state--error">{saveError}</p>
+  {/if}
 
   {#if editing !== null}
     <form class="tool-form" onsubmit={save}>

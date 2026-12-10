@@ -6505,6 +6505,8 @@ export interface CamMachineProfile {
   /** Cycle-time estimate inputs (D22), placeholders until measured. */
   rapid_mm_min: number;
   tool_change_s: number;
+  /** D31: how the template expects the part to be held. */
+  setup_template: string[];
 }
 
 /** D22 — estimate read off the posted program; never an actual. */

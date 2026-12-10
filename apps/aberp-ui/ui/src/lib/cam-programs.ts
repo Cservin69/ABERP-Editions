@@ -144,6 +144,37 @@ export function newTool(toolNumber: number): CamToolInput {
   };
 }
 
+/** D31: a common set of drills and end mills, as a starting point. Aluminium,
+ * cautious: drills 70 m/min and 0.02 x D per rev; two-flute end mills
+ * 150 m/min and 0.01 x D per tooth; nothing above 8000 rpm. T numbers are
+ * made up, so a person must match them to the machine. */
+export function templateTools(): CamToolInput[] {
+  const drills = [2.5, 3.3, 4.2, 5, 6, 6.8, 8, 8.5, 10, 10.2, 12];
+  const mills = [4, 6, 8, 10, 12, 16];
+  const rpm = (vc: number, d: number) =>
+    Math.min(8000, Math.floor((vc * 1000) / (Math.PI * d) / 10) * 10);
+  return [
+    ...drills.map((d, i) => {
+      const s = rpm(70, d);
+      return {
+        ...newTool(i + 1), diameter_mm: d, spindle_rpm: s,
+        feed_mm_min: Math.floor(s * 0.02 * d), peck_depth_mm: d,
+        description: `TEMPLATE drill ${d} mm, check T number and values`,
+      };
+    }),
+    ...mills.map((d, i) => {
+      const s = rpm(150, d);
+      const feed = Math.floor(s * 2 * 0.01 * d);
+      return {
+        ...asKind(newTool(drills.length + i + 1), KIND_MILL), diameter_mm: d,
+        spindle_rpm: s, feed_mm_min: feed, plunge_feed_mm_min: Math.floor(feed / 4),
+        step_down_mm: d / 4, max_depth_mm: d * 2,
+        description: `TEMPLATE end mill ${d} mm, check T number and values`,
+      };
+    }),
+  ];
+}
+
 /** Active drills whose diameters repeat: the runner refuses a request that
  * offers two drills of one size, so the picker warns first. */
 export function duplicateDiameters(tools: CamTool[]): number[] {
