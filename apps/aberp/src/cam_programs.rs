@@ -1333,6 +1333,7 @@ mod tests {
         assert!(m.max_spindle_rpm <= 12_000);
         assert!(!m.verified, "a template must not claim to be verified");
         assert!(m.setup_template.iter().any(|s| s.contains("G54")));
+        assert!(m.setup_template.iter().any(|s| s.contains("rotary")));
         assert!(m.clearance_above_part_mm >= 25.0);
     }
 
