@@ -78,7 +78,7 @@ def test_shipped_machine_profile_is_an_unverified_placeholder():
     profile = json.loads((MACHINES / "dmg_mori_fanuc.json").read_text())
     assert profile.pop("verified") is False
     profile.pop("_comment")
-    assert profile["max_spindle_rpm"] <= 8000
+    assert profile["max_spindle_rpm"] <= 12000
     assert profile["clearance_above_part_mm"] >= 25.0
     req = parse_request({**GOOD, "machine": profile})
     assert req.machine.max_spindle_rpm == profile["max_spindle_rpm"]

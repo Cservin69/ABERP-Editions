@@ -1,10 +1,19 @@
 {
-  "_comment": "ADR-0129 D12. DMG Mori with Fanuc control. PLACEHOLDER values, not read off the real machine: 8000 rpm is below every current DMG Mori vertical's spindle limit, 25 mm clearance is generous. verified=false makes every dry run confirm the limits on the control before a release. Enter the real values and set verified=true together. rapid_mm_min and tool_change_s feed only the cycle-time ESTIMATE (D22); placeholders, slower than the real machine.",
-  "name": "DMG MORI FANUC",
+  "_comment": "ADR-0129 D12, D31, D32. TEMPLATE: a DMG MORI DMU 60 with a Fanuc control (Ervin, 2026-12-10), run as a 3-axis machine with the table flat. Not read off the machine. 12000 rpm and 30 m/min are set below DMG MORI's published DMU 60 eVo figures (20000 rpm, 50 m/min), because the exact variant is not known. verified=false makes every dry run confirm the limits on the control before a release. Enter the real values and set verified=true together. rapid_mm_min and tool_change_s feed only the cycle-time ESTIMATE (D22); 8 s is a guess. setup_template is shown to the operator and never sent to FreeCAD.",
+  "name": "DMG MORI DMU 60 FANUC TEMPLATE",
   "control": "fanuc",
-  "max_spindle_rpm": 8000,
+  "max_spindle_rpm": 12000,
   "clearance_above_part_mm": 25.0,
   "verified": false,
-  "rapid_mm_min": 24000.0,
-  "tool_change_s": 8.0
+  "rapid_mm_min": 30000.0,
+  "tool_change_s": 8.0,
+  "setup_template": [
+    "Both rotary axes at zero and clamped, and any tilted plane cancelled, before the start. The program does not move or check them.",
+    "Work zero G54 is the STEP file's origin, not a corner of the blank. Set it there.",
+    "Blank: top no more than 1 mm above the finished top. The tool travels only 2 mm above the finished part.",
+    "Vice: 6-inch (jaws about 45 mm high, opening about 150 mm). Keep the jaw tops below the finished top.",
+    "Grip at least 10 mm, on parallels, with nothing under a through hole for 10 mm below the part.",
+    "Outline milling: do not use this vice. Hold the part from below, for example on a fixture plate.",
+    "The part and cutter must fit the table travel: about X 750, Y 550, Z 550 mm on a DMU 60 eVo. Other DMU 60s differ."
+  ]
 }

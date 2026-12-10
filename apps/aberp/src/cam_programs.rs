@@ -65,6 +65,9 @@ pub struct MachineProfileFile {
     /// Cycle-time ESTIMATE only (D22); placeholders until measured.
     pub rapid_mm_min: f64,
     pub tool_change_s: f64,
+    /// D31 — how the template expects the part to be held. Shown, not checked.
+    #[serde(default)]
+    pub setup_template: Vec<String>,
 }
 
 impl MachineProfileFile {
@@ -1327,7 +1330,10 @@ mod tests {
         let m = shipped_machine();
         assert_eq!(m.control, "fanuc");
         assert!(!m.verified, "flip only when real values are entered (D12)");
-        assert!(m.max_spindle_rpm <= 8000);
+        assert!(m.max_spindle_rpm <= 12_000);
+        assert!(!m.verified, "a template must not claim to be verified");
+        assert!(m.setup_template.iter().any(|s| s.contains("G54")));
+        assert!(m.setup_template.iter().any(|s| s.contains("rotary")));
         assert!(m.clearance_above_part_mm >= 25.0);
     }
 

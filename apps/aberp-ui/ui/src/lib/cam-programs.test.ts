@@ -16,6 +16,7 @@ import {
   formatDuration,
   newTool,
   shortSha,
+  templateTools,
   toolProblems,
 } from "./cam-programs";
 
@@ -97,6 +98,19 @@ describe("asKind", () => {
     expect(d.max_depth_mm).toBeNull();
     expect(d.point_angle_deg).toBe(118);
     expect(toolProblems(d, 8000)).toEqual([]);
+  });
+});
+
+describe("templateTools", () => {
+  it("every tool is valid, numbered once, and marked as a template", () => {
+    const all = templateTools();
+    for (const t of all) {
+      expect(toolProblems(t, 8000), t.description).toEqual([]);
+      expect(t.description).toMatch(/^TEMPLATE /);
+    }
+    expect(new Set(all.map((t) => t.tool_number)).size).toBe(all.length);
+    const drills = all.filter((t) => t.kind === "drill").map((t) => t.diameter_mm);
+    expect(new Set(drills).size).toBe(drills.length);
   });
 });
 

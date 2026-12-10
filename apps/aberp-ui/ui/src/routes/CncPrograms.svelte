@@ -313,11 +313,19 @@
     {#if machine && !machine.machine.verified}
       <p class="state state--warn" role="note">
         The machine profile <strong>{machine.machine.name}</strong> holds
-        placeholder limits ({machine.machine.max_spindle_rpm} rpm,
+        template limits ({machine.machine.max_spindle_rpm} rpm,
         {machine.machine.clearance_above_part_mm} mm clearance) that were not
         read off the real machine. Every dry run must confirm the limits on the
         control.
       </p>
+    {/if}
+    {#if machine && machine.machine.setup_template.length > 0}
+      <details class="small">
+        <summary>Standard setup this expects</summary>
+        <ul>
+          {#each machine.machine.setup_template as line (line)}<li>{line}</li>{/each}
+        </ul>
+      </details>
     {/if}
   </header>
 
