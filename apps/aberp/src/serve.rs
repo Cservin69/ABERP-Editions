@@ -4396,6 +4396,7 @@ pub fn ensure_all_tenant_schemas(conn: &mut Connection, tenant: &str) -> anyhow:
     crate::part_marking::ensure_schema(conn)?;
     crate::purchasing::ensure_schema(conn)?;
     crate::quality::ensure_schema(conn)?;
+    crate::cam_programs::ensure_schema(conn)?;
     crate::quote_calibration::ensure_schema(conn)?;
     crate::quote_pricing_jobs::ensure_schema(conn)?;
     crate::quoting_gear_processes::ensure_schema(conn)?;
@@ -4621,6 +4622,8 @@ fn build_digital_id_provider() -> Arc<dyn aberp_digital_id::DigitalIdProvider> {
             "operator".to_string(),
             aberp_compliance::access::SCOPE_CUI.to_string(),
             "signer".to_string(),
+            // ADR-0129 D10 — the pilot operator releases CNC programs.
+            aberp_compliance::access::SCOPE_CAM_RELEASE.to_string(),
         ])
     };
     let requested =
@@ -5002,6 +5005,24 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/cyber-incidents", post(handle_record_cyber_incident))
         // D-15 — the 21 CFR Part 11 e-signature ceremony.
         .route("/api/e-signature", post(handle_apply_signature))
+        // ADR-0129 P1 — CNC programs (every handler gates Defense-only first).
+        .route("/api/cam/machine", get(handle_cam_machine))
+        .route(
+            "/api/cam/programs",
+            get(handle_list_cam_programs).post(handle_generate_cam_program),
+        )
+        .route("/api/cam/programs/:id", get(handle_get_cam_program))
+        .route(
+            "/api/cam/programs/:id/program.nc",
+            get(handle_download_cam_program),
+        )
+        .route("/api/cam/programs/:id/dry-run", post(handle_cam_dry_run))
+        .route("/api/cam/programs/:id/release", post(handle_cam_release))
+        .route(
+            "/api/cam/programs/:id/first-article",
+            post(handle_cam_first_article),
+        )
+        .route("/api/cam/programs/:id/withdraw", post(handle_cam_withdraw))
         .route(
             "/api/material-traceability",
             get(handle_material_traceability),
@@ -28194,6 +28215,332 @@ async fn handle_apply_signature(
             anyhow!("blocking task panicked: {je}"),
         ),
     }
+}
+
+// ── ADR-0129 P1 — CNC programs (Defense only) ────────────────────────────
+//
+// Every route here calls `assert_cam_toolpaths_allowed` FIRST (D6): a Portable
+// build answers 403 before touching the DB, the keychain or FreeCAD. The
+// ceremony itself lives in `crate::cam_programs`; these handlers only map
+// HTTP to it. Identity comes from `state.digital_id`, never the body.
+
+fn cam_gate(intent: &str) -> Option<Response> {
+    crate::build_profile::assert_cam_toolpaths_allowed(intent)
+        .err()
+        .map(|e| (StatusCode::FORBIDDEN, Json(error_body(e.to_string()))).into_response())
+}
+
+/// The tenant's CAM blob store, keyed with the tenant CAD key (ADR-0083).
+fn cam_blob_store(state: &AppState) -> Result<crate::cam_programs::CamBlobStore> {
+    let tenant = state.tenant.as_str().to_string();
+    let (key, prov) = crate::cad_blob::load_or_provision_key(&tenant)?;
+    if prov == crate::cad_blob::KeyProvision::Minted {
+        let binary_hash = state
+            .binary_hash
+            .wait()
+            .map_err(|e| anyhow!("binary hash unavailable: {e}"))?;
+        let mut guard = state
+            .db
+            .write()
+            .map_err(|e| anyhow!("shared writer: {e}"))?;
+        crate::cad_blob::emit_key_provisioned(guard.conn(), &tenant, binary_hash, "system")?;
+    }
+    Ok(crate::cam_programs::CamBlobStore::new(
+        crate::cam_programs::CamBlobStore::root_for_db(&state.db_path),
+        key,
+    ))
+}
+
+fn cam_require_two_person(state: &AppState) -> bool {
+    crate::setup_seller_info::seller_toml_path_for_tenant(state.tenant.as_str())
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .is_some_and(|body| crate::cam_programs::parse_require_two_person(&body))
+}
+
+/// Run `f` with a ready `CamCtx` on the blocking pool.
+async fn with_cam_ctx<T: Send + 'static>(
+    state: AppState,
+    f: impl FnOnce(&crate::cam_programs::CamCtx<'_>, &AppState) -> T + Send + 'static,
+) -> std::result::Result<Result<T>, tokio::task::JoinError> {
+    tokio::task::spawn_blocking(move || -> Result<T> {
+        let binary_hash = state
+            .binary_hash
+            .wait()
+            .map_err(|e| anyhow!("binary hash unavailable: {e}"))?;
+        let blobs = cam_blob_store(&state)?;
+        let ctx = crate::cam_programs::CamCtx {
+            db: &state.db,
+            tenant: state.tenant.clone(),
+            binary_hash,
+            identity: state.digital_id.as_ref(),
+            blobs: &blobs,
+        };
+        Ok(f(&ctx, &state))
+    })
+    .await
+}
+
+fn cam_error_response(label: &'static str, e: crate::cam_programs::CamProgramError) -> Response {
+    use crate::cam_programs::CamProgramError as E;
+    let status = match &e {
+        E::NotFound(_) => StatusCode::NOT_FOUND,
+        E::Denied => StatusCode::FORBIDDEN,
+        E::IllegalTransition { .. } | E::ReleaseRefused(_) => StatusCode::CONFLICT,
+        E::Invalid(_) => StatusCode::BAD_REQUEST,
+        E::Other(_) => {
+            let E::Other(inner) = e else { unreachable!() };
+            return internal_error(label, inner);
+        }
+    };
+    (status, Json(error_body(e.to_string()))).into_response()
+}
+
+fn cam_program_response(
+    label: &'static str,
+    status: StatusCode,
+    r: std::result::Result<
+        Result<
+            std::result::Result<
+                crate::cam_programs::CamProgram,
+                crate::cam_programs::CamProgramError,
+            >,
+        >,
+        tokio::task::JoinError,
+    >,
+) -> Response {
+    match r {
+        Ok(Ok(Ok(p))) => (status, Json(p)).into_response(),
+        Ok(Ok(Err(e))) => cam_error_response(label, e),
+        Ok(Err(e)) => internal_error(label, e),
+        Err(je) => internal_error(label, anyhow!("blocking task panicked: {je}")),
+    }
+}
+
+macro_rules! cam_preamble {
+    ($headers:expr, $state:expr, $intent:expr) => {
+        if let Err(resp) = require_ready(&$state) {
+            return resp;
+        }
+        if let Some(resp) = check_bearer_rejection(&$headers, &$state.session_token) {
+            return resp;
+        }
+        if let Some(resp) = cam_gate($intent) {
+            return resp;
+        }
+    };
+}
+
+/// `GET /api/cam/machine` — the machine profile drafts are made against.
+async fn handle_cam_machine(headers: HeaderMap, State(state): State<AppState>) -> Response {
+    cam_preamble!(headers, state, "CAM machine profile");
+    let m = crate::cam_programs::shipped_machine();
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "machine": m,
+            "freecad_version": aberp_cam_wrapper::PINNED_FREECAD_VERSION,
+        })),
+    )
+        .into_response()
+}
+
+/// `GET /api/cam/programs` — every stored program, newest first.
+async fn handle_list_cam_programs(headers: HeaderMap, State(state): State<AppState>) -> Response {
+    cam_preamble!(headers, state, "list CNC programs");
+    let st = state.clone();
+    let r = tokio::task::spawn_blocking(move || -> Result<_> {
+        let conn = st.db.read().map_err(|e| anyhow!("shared reader: {e}"))?;
+        crate::cam_programs::list_programs(&conn, st.tenant.as_str())
+    })
+    .await;
+    match r {
+        Ok(Ok(rows)) => (StatusCode::OK, Json(rows)).into_response(),
+        Ok(Err(e)) => internal_error("list_cam_programs", e),
+        Err(je) => internal_error("list_cam_programs:join", anyhow!("{je}")),
+    }
+}
+
+/// `GET /api/cam/programs/:id` — one program with its event history.
+async fn handle_get_cam_program(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    cam_preamble!(headers, state, "read a CNC program");
+    let st = state.clone();
+    let r = tokio::task::spawn_blocking(move || -> Result<_> {
+        let conn = st.db.read().map_err(|e| anyhow!("shared reader: {e}"))?;
+        crate::cam_programs::get_detail(&conn, st.tenant.as_str(), &id)
+    })
+    .await;
+    match r {
+        Ok(Ok(Some(d))) => (StatusCode::OK, Json(d)).into_response(),
+        Ok(Ok(None)) => (
+            StatusCode::NOT_FOUND,
+            Json(error_body("no such CNC program".to_string())),
+        )
+            .into_response(),
+        Ok(Err(e)) => internal_error("get_cam_program", e),
+        Err(je) => internal_error("get_cam_program:join", anyhow!("{je}")),
+    }
+}
+
+/// `GET /api/cam/programs/:id/program.nc` — the stored bytes, re-hashed on
+/// read. The file name and `X-Aberp-Cam-State` say whether it is a draft.
+async fn handle_download_cam_program(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    cam_preamble!(headers, state, "download a CNC program");
+    let r = with_cam_ctx(
+        state,
+        move |ctx, st| -> Result<Option<(String, String, Vec<u8>)>> {
+            let conn = st.db.read().map_err(|e| anyhow!("shared reader: {e}"))?;
+            let Some(p) = crate::cam_programs::get_program(&conn, st.tenant.as_str(), &id)? else {
+                return Ok(None);
+            };
+            let bytes = crate::cam_programs::program_bytes(ctx.blobs, &p)?;
+            Ok(Some((
+                crate::cam_programs::download_name(&p),
+                p.state.as_db_str().to_string(),
+                bytes,
+            )))
+        },
+    )
+    .await;
+    match r {
+        Ok(Ok(Ok(Some((name, cam_state, bytes))))) => (
+            StatusCode::OK,
+            [
+                (
+                    axum::http::header::CONTENT_TYPE,
+                    "text/plain; charset=utf-8".to_string(),
+                ),
+                (
+                    axum::http::header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{name}\""),
+                ),
+                (
+                    axum::http::header::HeaderName::from_static("x-aberp-cam-state"),
+                    cam_state,
+                ),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Ok(Ok(Ok(None))) => (
+            StatusCode::NOT_FOUND,
+            Json(error_body("no such CNC program".to_string())),
+        )
+            .into_response(),
+        Ok(Ok(Err(e))) | Ok(Err(e)) => internal_error("download_cam_program", e),
+        Err(je) => internal_error("download_cam_program:join", anyhow!("{je}")),
+    }
+}
+
+/// `POST /api/cam/programs` — make a DRAFT from a STEP file with FreeCAD.
+async fn handle_generate_cam_program(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(input): Json<crate::cam_programs::GenerateInput>,
+) -> Response {
+    cam_preamble!(headers, state, "generate a CNC program");
+    let r = with_cam_ctx(state, move |ctx, st| {
+        let work =
+            crate::cam_programs::CamBlobStore::root_for_db(&st.db_path).with_file_name("work");
+        crate::cam_programs::generate_draft(
+            ctx,
+            &crate::cam_programs::default_runner(),
+            &work,
+            &input,
+        )
+    })
+    .await;
+    use crate::cam_programs::GenerateError as G;
+    match r {
+        Ok(Ok(Ok(p))) => (StatusCode::CREATED, Json(p)).into_response(),
+        Ok(Ok(Err(G::Invalid(m)))) => {
+            (StatusCode::BAD_REQUEST, Json(error_body(m))).into_response()
+        }
+        Ok(Ok(Err(e @ G::Refused(_)))) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(error_body(e.to_string())),
+        )
+            .into_response(),
+        Ok(Ok(Err(G::Cam(e)))) => match e {
+            aberp_cam_wrapper::CamError::ProgramRejected { .. } => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(error_body(e.to_string())),
+            )
+                .into_response(),
+            other => internal_error("generate_cam_program:freecad", anyhow!("{other}")),
+        },
+        Ok(Ok(Err(G::Store(e)))) => cam_error_response("generate_cam_program:store", e),
+        Ok(Ok(Err(G::Other(e)))) | Ok(Err(e)) => internal_error("generate_cam_program", e),
+        Err(je) => internal_error("generate_cam_program:join", anyhow!("{je}")),
+    }
+}
+
+/// `POST /api/cam/programs/:id/dry-run` — record the dry run (D4.3).
+async fn handle_cam_dry_run(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<crate::cam_programs::DryRunInput>,
+) -> Response {
+    cam_preamble!(headers, state, "record a CNC program dry run");
+    let r = with_cam_ctx(state, move |ctx, _| {
+        crate::cam_programs::record_dry_run(ctx, &id, &input)
+    })
+    .await;
+    cam_program_response("cam_dry_run", StatusCode::OK, r)
+}
+
+/// `POST /api/cam/programs/:id/release` — sign the release (D4.1, D4.2).
+async fn handle_cam_release(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<crate::cam_programs::ReleaseInput>,
+) -> Response {
+    cam_preamble!(headers, state, "release a CNC program");
+    let r = with_cam_ctx(state, move |ctx, st| {
+        crate::cam_programs::release(ctx, &id, &input, cam_require_two_person(st))
+    })
+    .await;
+    cam_program_response("cam_release", StatusCode::OK, r)
+}
+
+/// `POST /api/cam/programs/:id/first-article` — passed or failed (D4.4).
+async fn handle_cam_first_article(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<crate::cam_programs::FirstArticleInput>,
+) -> Response {
+    cam_preamble!(headers, state, "decide a CNC program first article");
+    let r = with_cam_ctx(state, move |ctx, _| {
+        crate::cam_programs::decide_first_article(ctx, &id, &input)
+    })
+    .await;
+    cam_program_response("cam_first_article", StatusCode::OK, r)
+}
+
+/// `POST /api/cam/programs/:id/withdraw` — back to draft, with a reason.
+async fn handle_cam_withdraw(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<crate::cam_programs::WithdrawInput>,
+) -> Response {
+    cam_preamble!(headers, state, "withdraw a CNC program");
+    let r = with_cam_ctx(state, move |ctx, _| {
+        crate::cam_programs::withdraw(ctx, &id, &input)
+    })
+    .await;
+    cam_program_response("cam_withdraw", StatusCode::OK, r)
 }
 
 /// Query string for `GET /api/material-traceability` — exactly one of

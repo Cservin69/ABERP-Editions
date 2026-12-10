@@ -34,6 +34,8 @@
 //! the Defense gate `build_profile::assert_cam_toolpaths_allowed`, and
 //! after a person signs it off.
 
+pub mod fanuc_check;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -50,6 +52,11 @@ pub const SCHEMA_VERSION: u32 = 1;
 
 /// Crate version stamp, recorded next to each draft program.
 pub const WRAPPER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The FreeCAD build whose output was reviewed (ADR-0129 D3, F5). A result
+/// from any other build is refused; moving this pin means reviewing the new
+/// golden program first (`python/aberp-cam/README.md`).
+pub const PINNED_FREECAD_VERSION: &str = "27.1.0 20261209 (Git shallow)";
 
 /// A drilling job on a real part takes seconds; a FreeCAD that has not
 /// answered in five minutes is stuck, not busy.
@@ -71,7 +78,7 @@ pub struct MachineProfile {
 
 /// One drill the job may use. A hole is drilled only by a drill of its
 /// exact diameter; there is no nearest-size fallback.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Drill {
     /// T number on the machine (1..=999).
     pub tool_number: u32,
@@ -104,7 +111,7 @@ struct WireRequest<'a> {
 }
 
 /// One hole the program drills.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DrilledHole {
     pub x: f64,
     pub y: f64,
@@ -118,7 +125,7 @@ pub struct DrilledHole {
 
 /// A bore the program does NOT drill (side hole, hole from below, …).
 /// Shown to the operator so nobody mistakes the program for the whole part.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoreNotDrilled {
     pub face: String,
     pub diameter_mm: f64,

@@ -124,10 +124,77 @@ the first call site in P1 has it.
 
 | Phase | Scope | State |
 |---|---|---|
-| P0 | This ADR, `python/aberp-cam`, `crates/aberp-cam-wrapper`, Defense gate, drilling on one flat top setup, Fanuc post, golden test | this change |
-| P1 | Encrypted content-addressed artifact store (ADR-0014), routing-op binding, release ceremony and first-article state (D4), SPA tab | next |
+| P0 | This ADR, `python/aberp-cam`, `crates/aberp-cam-wrapper`, Defense gate, drilling on one flat top setup, Fanuc post, golden test | merged (PR 65) |
+| P1 | Encrypted content-addressed program store, release ceremony and first-article state (D4), API (P1a, D7–D14); SPA tab (P1b) | in progress |
 | P2 | Profile / pocket / adaptive from reviewed job templates; one tool library in ABERP pushed to FreeCAD; cycle time back to the quote | later |
 | P3 | MTConnect confirms the running program is the released one; probe results link to the program | later |
+
+## P1 decision log (2026-12-09)
+
+Ervin handed P1 over with "when at a decision point you'll make an educated
+decision, log it then execute". Each decision below was taken that way; any
+of them can be overturned at review.
+
+**D7 — Storage.** The program bytes and the STEP they came from are stored
+under the tenant's data directory, `cam/blobs/<sha256>.<ext>.enc`, AES-256-GCM
+with the tenant's existing CAD key (ADR-0083, keychain item
+`cad_blob_key`). Content-addressed: the file name is the SHA-256 of the
+plaintext, so a stored program cannot be swapped without the name and the
+recorded hash both disagreeing. One DuckDB table `cam_programs` holds the
+record; `cam_program_events` holds every state change. Rows are never
+updated except `state`; history is the events table plus the ledger. Why not
+ADR-0014's artifact store: it is still a stub, and building it in general is
+a larger job than this needs.
+
+**D8 — States.** `draft → dry_run_recorded → released_first_article →
+released`, plus `draft`-returning edges: a failed first article, or a
+`withdraw` from any released state, returns the program to `draft` and
+clears nothing (the history stays). A program in `draft` needs a new dry run
+and a new signature before it can be released again. There is no delete.
+
+**D9 — Ledger.** Two new `EventKind`s, `cam.program_drafted` and
+`cam.program_state_changed` (ADR-0128 D4 precedent: a release folded into an
+existing kind would be indistinguishable from something else in the chain).
+The signature itself reuses `personnel.signature_applied` with
+`signed_record_kind = "cam_program"` and the record id
+`<program_id>@<sha256>`, so the signature covers the exact bytes. Release is
+ledger-first (the QUALITY waiver rule): a failed append leaves the program
+unreleased.
+
+**D10 — Clearance.** New scope `cam-release` in `aberp-compliance`, checked
+with ADR-0117 `authorize` for the dry run, the release and the first-article
+decision. The pilot mock operator carries it (it is Ervin). A denial is
+recorded as `personnel.access_denied`, like the e-signature route.
+
+**D11 — Two people.** The identity layer cannot list how many people hold a
+scope today, so P1 cannot know when a second holder exists. P1 records
+`single_person: true` on a release whose signer also ran the dry run, and a
+tenant setting `[cam] require_two_person = true` in seller.toml (default
+false) refuses that case. Turning it on is the switch D4.5 describes.
+
+**D12 — Unverified machine values.** The DMG Mori / Fanuc profile ships with
+conservative placeholders, marked `"verified": false`: max spindle
+8 000 rpm (below every current DMG Mori vertical, so a request can never ask
+more than any of them can turn) and 25 mm clearance above the part. Drafts
+can be made against it. The dry-run record must carry
+`machine_limits_checked: true`, the signer's statement that spindle limit
+and clearance were checked on the control; release refuses without it while
+the profile is unverified. When real values are entered, `verified` goes
+true and the statement is still recorded, just no longer required.
+
+**D13 — Re-check at release.** Release decrypts the stored program,
+re-hashes it and runs the Fanuc checker again, ported to Rust in
+`aberp-cam-wrapper::fanuc_check` so it needs no Python. The Rust and Python
+checkers share their test programs.
+
+**D14 — Making a draft from the app.** `POST /api/cam/programs` takes the
+STEP bytes (base64) plus program number and drill list; the machine profile
+is the shipped one (D12). FreeCAD is `ABERP_FREECAD_CMD` or the default
+macOS path; the runner script is `ABERP_CAM_ENTRY` or the repository path.
+FreeCAD runs off the request thread with the P0 wrapper. The STEP is stored
+encrypted (D7) and decrypted only into the wrapper's private work directory,
+which is deleted after the run. Every CAM route calls
+`assert_cam_toolpaths_allowed` (D6) first.
 
 ## Consequences
 
@@ -148,7 +215,7 @@ and nothing leaves the runner that fails its own checks.
 ## Open questions
 
 - **Q1 (D4).** Closed 2026-12-09: rule written in D4.
-- **Q2.** The real DMG Mori / Fanuc machine values (model, control series,
+- **Q2.** (Placeholders in place, D12.) The real DMG Mori / Fanuc machine values (model, control series,
   max spindle RPM, program-number range, safe park, tool-length-offset
   convention). The profile in `python/aberp-cam/machines/` holds `null` for
   each until they are filled from the machines; the runner refuses `null`.

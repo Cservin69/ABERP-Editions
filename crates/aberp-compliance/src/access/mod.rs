@@ -22,6 +22,9 @@ use crate::cui::CuiMarking;
 pub const SCOPE_CUI: &str = "cui";
 /// Authorisation to apply an electronic signature (D-15 ceremony gate).
 pub const SCOPE_SIGNER: &str = "signer";
+/// Authorisation to dry-run, release and decide the first article of a CNC
+/// program (ADR-0129 D10). Never held by a service identity.
+pub const SCOPE_CAM_RELEASE: &str = "cam-release";
 /// National-security classification clearances (graded, but NOT a lattice —
 /// ADR-0117 Open Q2: `top-secret` does not imply `secret`; a graded operator is
 /// issued each token explicitly).

@@ -1,7 +1,8 @@
 {
-  "_comment": "ADR-0129 Q2. DMG Mori with Fanuc control. Every null must be read off the real machine before this profile is used; the runner refuses null. Do not guess these.",
+  "_comment": "ADR-0129 D12. DMG Mori with Fanuc control. PLACEHOLDER values, not read off the real machine: 8000 rpm is below every current DMG Mori vertical's spindle limit, 25 mm clearance is generous. verified=false makes every dry run confirm the limits on the control before a release. Enter the real values and set verified=true together.",
   "name": "DMG MORI FANUC",
   "control": "fanuc",
-  "max_spindle_rpm": null,
-  "clearance_above_part_mm": null
+  "max_spindle_rpm": 8000,
+  "clearance_above_part_mm": 25.0,
+  "verified": false
 }

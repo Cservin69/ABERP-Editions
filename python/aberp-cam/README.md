@@ -23,8 +23,11 @@ chamfer, a hole it cannot classify as through or blind, a blind hole whose
 drill point would break through. Bores it does not drill are listed in
 `result.json` under `bores_not_drilled`.
 
-The DMG Mori profile in `machines/` holds `null` for the values that must
-be read off the real machine; the runner refuses a null.
+The DMG Mori profile in `machines/` holds conservative placeholder values
+marked `"verified": false` (ADR-0129 D12): 8 000 rpm and 25 mm clearance.
+While it is unverified, every dry run must confirm the limits on the
+control before a program can be released. Enter the real values and set
+`verified` to true together. The runner still refuses a null.
 
 ## Tests
 
