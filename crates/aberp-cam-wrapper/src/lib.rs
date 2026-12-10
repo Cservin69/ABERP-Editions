@@ -34,6 +34,7 @@
 //! the Defense gate `build_profile::assert_cam_toolpaths_allowed`, and
 //! after a person signs it off.
 
+pub mod cycle_time;
 pub mod fanuc_check;
 
 use std::fs;

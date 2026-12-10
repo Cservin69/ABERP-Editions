@@ -13,6 +13,7 @@
   // D16: nothing is decided here. Buttons follow `camActions`; every
   // refusal shown is the server's own message.
 
+  import CamToolLibrary from "./CamToolLibrary.svelte";
   import { onMount } from "svelte";
   import {
     camProgramStep,
@@ -21,7 +22,8 @@
     getCamMachine,
     getCamProgram,
     listCamPrograms,
-    type CamDrill,
+    listCamTools,
+    type CamTool,
     type CamDryRunBody,
     type CamMachineInfo,
     type CamProgram,
@@ -33,12 +35,12 @@
     camActions,
     camDownloadName,
     camStateLabel,
-    drillProblems,
+    duplicateDiameters,
     dryRunMissing,
     emptyDryRun,
     isEditionRefusal,
     isStepFileName,
-    newDrill,
+    formatDuration,
     shortSha,
     type CamAction,
   } from "../lib/cam-programs";
@@ -57,7 +59,9 @@
   let programNumber = $state(1001);
   let breakthrough = $state(1.0);
   let workOrderId = $state("");
-  let drills: CamDrill[] = $state([newDrill(1)]);
+  let tools: CamTool[] = $state([]);
+  // T numbers ticked for the draft (D20); starts as every active drill.
+  let chosen: number[] = $state([]);
   let generating = $state(false);
   let generateError: string | null = $state(null);
 
@@ -72,8 +76,9 @@
   let faNotes = $state("");
   let withdrawReason = $state("");
 
-  const maxRpm = $derived(machine?.machine.max_spindle_rpm ?? 0);
-  const drillIssues = $derived(drillProblems(drills, maxRpm));
+  const activeDrills = $derived(tools.filter((t) => t.active && t.kind === "drill"));
+  const chosenTools = $derived(activeDrills.filter((t) => chosen.includes(t.tool_number)));
+  const sameSize = $derived(duplicateDiameters(chosenTools));
   const dryRunGaps = $derived(
     selected ? dryRunMissing(dryRun, selected.machine_verified) : [],
   );
@@ -90,7 +95,11 @@
     loadState = "loading";
     loadError = null;
     try {
-      [machine, rows] = await Promise.all([getCamMachine(), listCamPrograms()]);
+      [machine, rows, tools] = await Promise.all([
+        getCamMachine(),
+        listCamPrograms(),
+        listCamTools(),
+      ]);
       loadState = "loaded";
     } catch (err: unknown) {
       const m = message(err);
@@ -117,6 +126,7 @@
 
   function openCreate() {
     creating = true;
+    chosen = activeDrills.map((t) => t.tool_number);
     selected = null;
     generateError = null;
   }
@@ -126,13 +136,8 @@
     stepFile = input.files?.[0] ?? null;
   }
 
-  function addDrill() {
-    const next = Math.max(0, ...drills.map((d) => d.tool_number)) + 1;
-    drills = [...drills, newDrill(next)];
-  }
-
-  function removeDrill(i: number) {
-    drills = drills.filter((_, j) => j !== i);
+  function toggleTool(n: number) {
+    chosen = chosen.includes(n) ? chosen.filter((x) => x !== n) : [...chosen, n];
   }
 
   async function generate(event: SubmitEvent) {
@@ -150,8 +155,12 @@
       generateError = "the STEP file is larger than 64 MB";
       return;
     }
-    if (drillIssues.length > 0) {
-      generateError = drillIssues.join("; ");
+    if (chosenTools.length === 0) {
+      generateError = "tick at least one drill from the tool library";
+      return;
+    }
+    if (sameSize.length > 0) {
+      generateError = `two ticked drills share Ø${sameSize.join(", Ø")} mm; untick one`;
       return;
     }
     generating = true;
@@ -162,7 +171,7 @@
         step_base64: bytesToBase64(bytes),
         program_number: programNumber,
         through_breakthrough_mm: breakthrough,
-        drills: drills.map((d) => ({ ...d })),
+        tool_numbers: chosenTools.map((t) => t.tool_number),
         work_order_id: workOrderId.trim() || null,
       });
       creating = false;
@@ -321,52 +330,51 @@
             <input type="text" bind:value={workOrderId} />
           </label>
         </div>
-        <table class="grid">
-          <thead>
-            <tr>
-              <th class="num">T</th>
-              <th class="num">Ø mm</th>
-              <th class="num">Point °</th>
-              <th class="num">rpm</th>
-              <th class="num">Feed mm/min</th>
-              <th class="num">Peck mm</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each drills as d, i (i)}
+        <h4>Drills from the tool library</h4>
+        {#if activeDrills.length === 0}
+          <p class="state state--warn">
+            The tool library has no active drill. Add the drills on the machine under
+            the tool library below first.
+          </p>
+        {:else}
+          <table class="grid">
+            <thead>
               <tr>
-                <td><input class="n" type="number" min="1" bind:value={d.tool_number} /></td>
-                <td><input class="n" type="number" step="0.01" bind:value={d.diameter_mm} /></td>
-                <td><input class="n" type="number" bind:value={d.point_angle_deg} /></td>
-                <td><input class="n" type="number" bind:value={d.spindle_rpm} /></td>
-                <td><input class="n" type="number" bind:value={d.feed_mm_min} /></td>
-                <td>
-                  <input
-                    class="n"
-                    type="number"
-                    step="0.1"
-                    value={d.peck_depth_mm ?? ""}
-                    oninput={(e) => {
-                      const v = (e.currentTarget as HTMLInputElement).value;
-                      d.peck_depth_mm = v === "" ? null : Number(v);
-                    }}
-                  />
-                </td>
-                <td>
-                  <button type="button" class="link link--danger" onclick={() => removeDrill(i)}>
-                    Remove
-                  </button>
-                </td>
+                <th></th>
+                <th class="num">T</th>
+                <th class="num">Ø mm</th>
+                <th class="num">rpm</th>
+                <th class="num">Feed mm/min</th>
+                <th>Description</th>
               </tr>
-            {/each}
-          </tbody>
-        </table>
-        <button type="button" class="link" onclick={addDrill}>+ Add drill</button>
-        {#if drillIssues.length > 0}
-          <ul class="issues">
-            {#each drillIssues as issue (issue)}<li>{issue}</li>{/each}
-          </ul>
+            </thead>
+            <tbody>
+              {#each activeDrills as t (t.tool_id)}
+                <tr>
+                  <td>
+                    <input
+                      type="checkbox"
+                      checked={chosen.includes(t.tool_number)}
+                      onchange={() => toggleTool(t.tool_number)}
+                      aria-label={`Use T${t.tool_number}`}
+                    />
+                  </td>
+                  <td class="num">T{t.tool_number}</td>
+                  <td class="num">{t.diameter_mm}</td>
+                  <td class="num">{t.spindle_rpm}</td>
+                  <td class="num">{t.feed_mm_min}</td>
+                  <td>{t.description}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+          <p class="small muted">
+            FreeCAD drills a hole only with a drill of exactly its diameter; a hole
+            with no matching drill stops the draft.
+          </p>
+        {/if}
+        {#if sameSize.length > 0}
+          <p class="state state--warn">Two ticked drills share Ø{sameSize.join(", Ø")} mm; untick one.</p>
         {/if}
         {#if generateError !== null}
           <p class="state state--error">{generateError}</p>
@@ -391,6 +399,7 @@
             <th>State</th>
             <th>Hash</th>
             <th>Machine</th>
+            <th class="num">Est. cycle</th>
             <th>Made</th>
           </tr>
         </thead>
@@ -406,6 +415,7 @@
               <td><span class="badge badge--{p.state}">{camStateLabel(p.state)}</span></td>
               <td class="mono">{shortSha(p.program_sha256)}</td>
               <td>{p.machine_name}</td>
+              <td class="num">{p.cycle_time ? formatDuration(p.cycle_time.total_s) : "—"}</td>
               <td class="muted">{p.created_at_utc.slice(0, 16).replace("T", " ")}</td>
             </tr>
           {/each}
@@ -432,6 +442,19 @@
           {selected.machine_verified ? "" : "(placeholder limits)"}
           {#if selected.work_order_id} · work order {selected.work_order_id}{/if}
         </p>
+
+        {#if selected.cycle_time}
+          <p class="small">
+            Estimated cycle time <strong>{formatDuration(selected.cycle_time.total_s)}</strong>
+            (cutting {formatDuration(selected.cycle_time.feed_s)}, rapids
+            {formatDuration(selected.cycle_time.rapid_s)}, {selected.cycle_time.tool_changes}
+            tool change(s) {formatDuration(selected.cycle_time.tool_change_s)}). An
+            estimate from the program and placeholder machine rates, not a measured time.
+            {#if selected.cycle_time.feed_moves_without_f > 0}
+              <strong>{selected.cycle_time.feed_moves_without_f} feed move(s) had no feed rate and are not counted.</strong>
+            {/if}
+          </p>
+        {/if}
 
         <h4>Holes drilled ({selected.holes.length})</h4>
         <table class="grid">
@@ -571,6 +594,16 @@
         {/if}
       </article>
     {/if}
+
+    <CamToolLibrary
+      {tools}
+      maxRpm={machine?.machine.max_spindle_rpm ?? 0}
+      onsaved={(t) => {
+        tools = [...tools.filter((x) => x.tool_id !== t.tool_id), t].sort(
+          (a, b) => a.tool_number - b.tool_number,
+        );
+      }}
+    />
   {/if}
 </section>
 
@@ -674,9 +707,6 @@
   }
   tr.selected {
     background: var(--color-surface-raised, rgba(127, 127, 127, 0.12));
-  }
-  input.n {
-    width: 6em;
   }
   .badge {
     display: inline-block;

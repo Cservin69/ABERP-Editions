@@ -369,6 +369,8 @@ pub fn run() {
             commands::download_cam_program,
             commands::generate_cam_program,
             commands::cam_program_step,
+            commands::list_cam_tools,
+            commands::save_cam_tool,
             commands::list_drilling_rates,
             commands::create_drilling_rate,
             commands::update_drilling_rate,

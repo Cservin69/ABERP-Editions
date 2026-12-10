@@ -62,6 +62,18 @@ pub struct MachineProfileFile {
     pub max_spindle_rpm: u32,
     pub clearance_above_part_mm: f64,
     pub verified: bool,
+    /// Cycle-time ESTIMATE only (D22); placeholders until measured.
+    pub rapid_mm_min: f64,
+    pub tool_change_s: f64,
+}
+
+impl MachineProfileFile {
+    pub fn estimate_params(&self) -> aberp_cam_wrapper::cycle_time::EstimateParams {
+        aberp_cam_wrapper::cycle_time::EstimateParams {
+            rapid_mm_min: self.rapid_mm_min,
+            tool_change_s: self.tool_change_s,
+        }
+    }
 }
 
 /// The machine profile drafts are made against.
@@ -272,7 +284,8 @@ CREATE TABLE IF NOT EXISTS cam_programs (
     work_order_id           TEXT,
     state                   TEXT NOT NULL,
     created_by              TEXT NOT NULL,
-    created_at_utc          TEXT NOT NULL
+    created_at_utc          TEXT NOT NULL,
+    cycle_time_json         TEXT
 );
 CREATE TABLE IF NOT EXISTS cam_program_events (
     event_id         TEXT PRIMARY KEY,
@@ -292,6 +305,9 @@ CREATE TABLE IF NOT EXISTS cam_program_events (
 /// writes to them (D6).
 pub fn ensure_schema(conn: &Connection) -> anyhow::Result<()> {
     conn.execute_batch(SCHEMA)
+        .context("ensure cam_programs schema")?;
+    // P2a (D22) — a table made by P1a gains the estimate column.
+    conn.execute_batch("ALTER TABLE cam_programs ADD COLUMN IF NOT EXISTS cycle_time_json TEXT;")
         .context("ensure cam_programs schema")?;
     Ok(())
 }
@@ -316,6 +332,8 @@ pub struct CamProgram {
     pub state: CamState,
     pub created_by: String,
     pub created_at_utc: String,
+    /// D22 — estimate from the posted program; `None` on rows made before P2a.
+    pub cycle_time: Option<aberp_cam_wrapper::cycle_time::CycleTimeEstimate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -338,8 +356,8 @@ pub struct CamProgramDetail {
 
 const SELECT_PROGRAM: &str = "SELECT program_id, program_sha256, program_number, step_sha256, \
      step_filename, job_sha256, machine_name, machine_verified, freecad_version, request_json, \
-     holes_json, bores_not_drilled_json, work_order_id, state, created_by, created_at_utc \
-     FROM cam_programs";
+     holes_json, bores_not_drilled_json, work_order_id, state, created_by, created_at_utc, \
+     cycle_time_json FROM cam_programs";
 
 fn json_col(s: String) -> serde_json::Value {
     serde_json::from_str(&s).unwrap_or(serde_json::Value::Null)
@@ -366,6 +384,9 @@ fn row_to_program(r: &duckdb::Row) -> duckdb::Result<CamProgram> {
         state: CamState::from_db_str(&state).unwrap_or(CamState::Draft),
         created_by: r.get(14)?,
         created_at_utc: r.get(15)?,
+        cycle_time: r
+            .get::<_, Option<String>>(16)?
+            .and_then(|j| serde_json::from_str(&j).ok()),
     })
 }
 
@@ -648,6 +669,10 @@ pub fn store_draft(ctx: &CamCtx<'_>, d: NewDraft<'_>) -> Result<CamProgram> {
         state: CamState::Draft,
         created_by: operator.id.clone(),
         created_at_utc: now_rfc3339(),
+        cycle_time: Some(aberp_cam_wrapper::cycle_time::estimate(
+            text,
+            d.machine.estimate_params(),
+        )),
     };
 
     let mut guard = ctx.db.write().map_err(|e| anyhow!("shared writer: {e}"))?;
@@ -678,7 +703,8 @@ pub fn store_draft(ctx: &CamCtx<'_>, d: NewDraft<'_>) -> Result<CamProgram> {
         "INSERT INTO cam_programs (program_id, tenant_id, program_sha256, program_number, \
          step_sha256, step_filename, job_sha256, machine_name, machine_verified, freecad_version, \
          request_json, holes_json, bores_not_drilled_json, work_order_id, state, created_by, \
-         created_at_utc) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+         created_at_utc, cycle_time_json) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
         params![
             program.program_id,
             ctx.tenant.as_str(),
@@ -697,6 +723,10 @@ pub fn store_draft(ctx: &CamCtx<'_>, d: NewDraft<'_>) -> Result<CamProgram> {
             CamState::Draft.as_db_str(),
             program.created_by,
             program.created_at_utc,
+            program
+                .cycle_time
+                .as_ref()
+                .map(|c| serde_json::to_string(c).expect("serialize cycle time")),
         ],
     )
     .context("insert cam_programs row")?;
@@ -1048,7 +1078,9 @@ pub struct GenerateInput {
     pub program_number: u32,
     #[serde(default = "default_breakthrough")]
     pub through_breakthrough_mm: f64,
-    pub drills: Vec<aberp_cam_wrapper::Drill>,
+    /// T numbers from the tool library (D20); empty = every active drill.
+    #[serde(default)]
+    pub tool_numbers: Vec<u32>,
     #[serde(default)]
     pub work_order_id: Option<String>,
 }
@@ -1115,11 +1147,15 @@ pub fn generate_draft(
             "step_filename is a file name, not a path".to_string(),
         ));
     }
-    if input.drills.is_empty() {
-        return Err(GenerateError::Invalid(
-            "list at least one drill".to_string(),
-        ));
-    }
+    let drills = {
+        let conn = ctx.db.read().map_err(|e| anyhow!("shared reader: {e}"))?;
+        crate::cam_tools::resolve_drills(&conn, ctx.tenant.as_str(), &input.tool_numbers).map_err(
+            |e| match e {
+                crate::cam_tools::CamToolError::Other(o) => GenerateError::Other(o),
+                other => GenerateError::Invalid(other.to_string()),
+            },
+        )?
+    };
     let step = base64::engine::general_purpose::STANDARD
         .decode(input.step_base64.trim())
         .map_err(|e| GenerateError::Invalid(format!("step_base64 is not base64: {e}")))?;
@@ -1140,7 +1176,7 @@ pub fn generate_draft(
             max_spindle_rpm: machine.max_spindle_rpm,
             clearance_above_part_mm: machine.clearance_above_part_mm,
         },
-        drills: input.drills.clone(),
+        drills,
     };
 
     let work = work_root.join(Ulid::new().to_string());
@@ -1351,6 +1387,7 @@ mod tests {
             state: CamState::DryRunRecorded,
             created_by: "op".into(),
             created_at_utc: "t".into(),
+            cycle_time: None,
         };
         assert_eq!(download_name(&p), "O1001_DRAFT_abcdef01.nc");
         let released = CamProgram {

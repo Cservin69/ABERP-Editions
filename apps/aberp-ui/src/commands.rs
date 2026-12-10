@@ -1118,6 +1118,29 @@ pub async fn generate_cam_program(
     forward_post(&state, "/api/cam/programs", body).await
 }
 
+// ADR-0129 P2a — the tool library.
+
+#[tauri::command]
+pub async fn list_cam_tools(state: State<'_, AppState>) -> Result<Value, String> {
+    forward_get(&state, "/api/cam/tools", true).await
+}
+
+/// Create (`id` absent) or update a tool. Tools are never deleted.
+#[tauri::command]
+pub async fn save_cam_tool(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    body: Value,
+) -> Result<Value, String> {
+    match id {
+        Some(id) => {
+            let path = format!("/api/cam/tools/{}", urlencode(&id));
+            forward_put(&state, &path, body).await
+        }
+        None => forward_post(&state, "/api/cam/tools", body).await,
+    }
+}
+
 /// One ceremony step: `dry-run`, `release`, `first-article` or `withdraw`.
 #[tauri::command]
 pub async fn cam_program_step(

@@ -126,7 +126,7 @@ the first call site in P1 has it.
 |---|---|---|
 | P0 | This ADR, `python/aberp-cam`, `crates/aberp-cam-wrapper`, Defense gate, drilling on one flat top setup, Fanuc post, golden test | merged (PR 65) |
 | P1 | Encrypted content-addressed program store, release ceremony and first-article state (D4), API (P1a, D7–D14, PR 66); CNC programs screen (P1b, D15–D18) | in progress |
-| P2 | Profile / pocket / adaptive from reviewed job templates; one tool library in ABERP pushed to FreeCAD; cycle time back to the quote | later |
+| P2 | P2a: tool library, drafts from it, cycle-time estimate (D19–D22). P2b: profile / pocket from reviewed job templates | in progress |
 | P3 | MTConnect confirms the running program is the released one; probe results link to the program | later |
 
 ## P1 decision log (2026-12-09)
@@ -218,6 +218,59 @@ server's). Downloads keep the server's file name, so a draft always saves as
 
 **D18 — Delivery.** P1b is a PR stacked on P1a (PR 66), so it can be
 reviewed on its own and merged after it.
+
+## P2 decision log (2026-12-09)
+
+P2 is split. **P2a**: the tool library and a cycle-time estimate. **P2b**:
+milling (profile, pocket) from reviewed FreeCAD job templates. P2a lands
+first because milling needs end mills from the same library.
+
+**D19 — One tool library, in ABERP.** Table `cam_tools`: the T number on the
+machine (unique per tenant), kind (`drill` in P2a; end mills come with P2b),
+diameter, point angle, spindle speed, feed, peck depth, a description and an
+`active` flag. Tools are never deleted: a program records the tools it was
+made with, so a tool is deactivated instead. Validation is the runner's
+(rpm within the machine limit, positive feed, point angle 0–180°), run
+in Rust before the row is written.
+
+**D20 — Drafts take their tools from the library.** `POST /api/cam/programs`
+names tool numbers instead of carrying drill data; the server reads the
+active tools and sends them to FreeCAD, which builds one tool controller per
+tool (`TC_T<n>`). A request naming an unknown or inactive tool is refused.
+An empty list means every active drill. Ad-hoc drills from the browser are
+gone: the shop's tools have one source.
+
+**D21 — Tool edits are audited, without a new kind.** Following the
+drilling-rates precedent, tool create/update reuses `quote.parameters_changed`
+with a self-describing payload (`"catalogue": "cam_tools"`, op, row
+snapshot), so a later dedicated kind is a relabel.
+
+**D22 — Cycle time is an estimate, kept apart from actuals.** The Rust
+estimator reads the posted program: rapid moves at the machine's rapid rate,
+feed moves at their F, G81/G82/G83 cycles expanded (R plane, depth, pecks
+with a full retract each peck, G98/G99 return), dwell P, and a fixed time per
+tool change. Rapid rate and tool-change time are added to the machine profile
+as placeholders (24 000 mm/min, 8 s; conservative, i.e. slower than a DMG
+Mori vertical). The estimate is stored with each draft and shown on screen.
+It is **never** written into quote calibration, which learns only from
+recorded actual times (S429); feeding it estimates would teach the quote
+engine its own guesses.
+
+**D23 — The tool library sits on the CNC programs screen.** A panel under
+the program list, not a separate route: the person making a draft is the
+person keeping the tools right, and the draft form points at the panel when
+no drill is active. Ticking tools for a draft starts with every active drill;
+two ticked drills of one diameter are refused before FreeCAD (the runner
+would refuse them too).
+
+**D24 — Collision fix: drilling travels above the part, not the hole.** P0
+set the travel and R height to 2 mm above each hole's own top. FreeCAD does
+not check the traverse between holes, so two holes in separate recesses got
+a rapid move through the wall between them, and no check caught it. The
+height is now 2 mm above the part's top for every hole. A recessed hole is
+fed through air for the depth of its recess: slower, and safe even when the
+recess has not been cut yet. Programs drafted before this fix on parts with
+recessed holes must be drafted again.
 
 ## Consequences
 

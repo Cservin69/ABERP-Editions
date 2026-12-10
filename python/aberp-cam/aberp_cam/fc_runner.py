@@ -251,7 +251,10 @@ def run(request_path, out_dir):
             op.StartDepth = top
             op.FinalDepth = z
             op.ClearanceHeight = part_top + req.machine.clearance_above_part_mm
-            op.SafeHeight = min(top + 2.0, op.ClearanceHeight.Value)
+            # Travel and R height come from the PART's top, never the hole's:
+            # FreeCAD does not check the traverse between holes, and two holes
+            # in separate recesses have a wall between them (ADR-0129 D24).
+            op.SafeHeight = min(part_top + 2.0, op.ClearanceHeight.Value)
             if d.peck_depth_mm is not None:
                 op.PeckEnabled = True
                 op.PeckDepth = d.peck_depth_mm

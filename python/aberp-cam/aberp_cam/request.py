@@ -3,9 +3,9 @@ is touched. Standard library only: this module is imported by FreeCAD's
 bundled Python.
 
 Every machine and tool value is explicit. A missing or null value is an
-error, never a default (ADR-0129 D3): the machine profile shipped in
-`machines/` holds `null` for each value until it is read off the real
-machine, and a request built from it must fail here.
+error, never a default (ADR-0129 D3). The machine profile shipped in
+`machines/` holds placeholder values marked unverified (D12); keys the
+runner does not use (verified, rapid_mm_min, tool_change_s) are ignored.
 """
 
 from __future__ import annotations

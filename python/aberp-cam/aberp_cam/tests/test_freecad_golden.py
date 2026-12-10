@@ -71,3 +71,39 @@ def test_missing_drill_size_fails_the_job(tmp_path):
     assert code == 2 and result["ok"] is False
     assert "no drill in the request for hole diameter(s) [8.0]" in result["error"]
     assert not (out / "program.nc").exists()
+
+
+# Built by FreeCAD itself so the fixture is readable here: a 100x60x20 plate
+# with two 8 mm deep recesses and a wall between them, one hole per recess.
+TWO_RECESSES = """
+import os
+import Part
+from FreeCAD import Vector as V
+
+part = Part.makeBox(100, 60, 20)
+for x in (10, 60):
+    part = part.cut(Part.makeBox(30, 40, 8, V(x, 10, 12)))
+    part = part.cut(Part.makeCylinder(4, 30, V(x + 15, 30, -5)))
+part.exportStep(os.environ["ABERP_TEST_STEP"])
+os._exit(0)
+"""
+
+
+def test_rapids_between_recessed_holes_clear_the_part_top(tmp_path):
+    """The travel and R height is measured from the PART's top, not the
+    hole's: holes in two recesses have a wall between them."""
+    script, step = tmp_path / "make.py", tmp_path / "two.step"
+    script.write_text(TWO_RECESSES)
+    home = tmp_path / "mkhome"
+    home.mkdir()
+    env = {**os.environ, "FREECAD_USER_HOME": str(home), "ABERP_TEST_STEP": str(step)}
+    subprocess.run([freecadcmd(), str(script)], env=env, capture_output=True, timeout=300, check=True)
+
+    code, result, out = run(tmp_path, request(step_path=str(step)))
+    assert code == 0 and result["ok"], result
+    assert [h["z_top"] for h in result["holes"]] == [12.0, 12.0]
+    program = (out / "program.nc").read_text()
+    cycles = [ln for ln in program.splitlines() if ln.startswith("G81")]
+    assert len(cycles) == 2 and all("R22.000" in ln for ln in cycles), program
+    rapids = [float(w[1:]) for ln in program.splitlines() if ln.startswith("G0 ") for w in ln.split() if w[0] == "Z"]
+    assert rapids and min(rapids) >= 22.0, program

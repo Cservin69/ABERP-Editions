@@ -175,6 +175,7 @@ pub mod quote_pricing_pipeline;
 // S430 / ADR-0083 — AES-256-GCM CAD-blob encryption-at-rest + read-audit.
 pub mod cad_blob;
 pub mod cam_programs;
+pub mod cam_tools;
 // S441 / ADR-0087 + ADR-0088 — DÁP/QES timestamp-anchored audit-chain boot
 // wiring (service session + crash recovery + heartbeat actor).
 pub mod audit_dap_boot;

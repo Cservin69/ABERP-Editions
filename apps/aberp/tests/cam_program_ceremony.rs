@@ -444,6 +444,8 @@ fn real_freecad_makes_a_stored_draft() {
     }
     let e = env();
     let ervin = cleared("ervin");
+    add_tool(&e, 5, 8.0);
+    add_tool(&e, 6, 6.0);
     let step = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../python/aberp-cad-extract/aberp_cad_extract/tests/fixtures/plate_4_through_holes.step"
@@ -455,14 +457,7 @@ fn real_freecad_makes_a_stored_draft() {
         step_base64: base64::engine::general_purpose::STANDARD.encode(&step),
         program_number: 1001,
         through_breakthrough_mm: 1.0,
-        drills: vec![aberp_cam_wrapper::Drill {
-            tool_number: 5,
-            diameter_mm: 8.0,
-            point_angle_deg: 118.0,
-            spindle_rpm: 2000,
-            feed_mm_min: 120.0,
-            peck_depth_mm: None,
-        }],
+        tool_numbers: vec![5],
         work_order_id: None,
     };
     let p = cam_programs::generate_draft(&ctx(&e, &ervin), &runner, &work, &input).unwrap();
@@ -477,10 +472,14 @@ fn real_freecad_makes_a_stored_draft() {
     let text = String::from_utf8(cam_programs::program_bytes(&e.blobs, &p).unwrap()).unwrap();
     // Clearance comes from the placeholder profile (25 mm above the 12 mm top).
     assert!(text.contains("G0 G43 Z37.000 H5"), "{text}");
+    // D22 — the estimate is stored with the draft.
+    let ct = p.cycle_time.expect("cycle time estimate");
+    assert_eq!(ct.tool_changes, 1);
+    assert!(ct.feed_s > 0.0 && ct.total_s > ct.feed_s, "{ct:?}");
 
     // A drill size the part does not have is a refusal, not a crash.
     let mut wrong = input.clone();
-    wrong.drills[0].diameter_mm = 6.0;
+    wrong.tool_numbers = vec![6];
     let err = cam_programs::generate_draft(&ctx(&e, &ervin), &runner, &work, &wrong).unwrap_err();
     assert!(
         matches!(err, cam_programs::GenerateError::Refused(_)),
@@ -517,7 +516,7 @@ fn every_cam_route_handler_runs_the_defense_gate_first() {
             handlers.push(tok);
         }
     }
-    assert_eq!(handlers.len(), 9, "{handlers:?}");
+    assert_eq!(handlers.len(), 12, "{handlers:?}");
     for h in handlers {
         let at = src
             .find(&format!("async fn {h}("))
@@ -530,4 +529,111 @@ fn every_cam_route_handler_runs_the_defense_gate_first() {
         );
     }
     assert!(src.contains("crate::build_profile::assert_cam_toolpaths_allowed(intent)"));
+}
+
+fn writer<'a>(e: &'a Env) -> aberp::cam_tools::ToolWriter<'a> {
+    aberp::cam_tools::ToolWriter {
+        db: &e.db,
+        tenant: TenantId::new(TENANT.to_string()).unwrap(),
+        binary_hash: BinaryHash::from_bytes([0u8; 32]),
+        operator: "ervin",
+        max_spindle_rpm: 8000,
+    }
+}
+
+fn tool(n: u32, d: f64) -> aberp::cam_tools::CamToolInput {
+    aberp::cam_tools::CamToolInput {
+        tool_number: n,
+        kind: "drill".into(),
+        diameter_mm: d,
+        point_angle_deg: 118.0,
+        spindle_rpm: 2000,
+        feed_mm_min: 120.0,
+        peck_depth_mm: None,
+        description: format!("drill {d} mm"),
+        active: true,
+    }
+}
+
+fn add_tool(e: &Env, n: u32, d: f64) -> aberp::cam_tools::CamTool {
+    aberp::cam_tools::save_tool(&writer(e), None, &tool(n, d)).unwrap()
+}
+
+/// D19–D21 — the library: unique T numbers, edits audited, deactivation
+/// instead of delete, and drafts resolve only active drills.
+#[test]
+fn tool_library_feeds_drafts_and_is_audited() {
+    use aberp::cam_tools::{self, CamToolError};
+    let e = env();
+    let t5 = add_tool(&e, 5, 8.0);
+    add_tool(&e, 6, 6.0);
+    let dup = cam_tools::save_tool(&writer(&e), None, &tool(5, 10.0)).unwrap_err();
+    assert!(matches!(dup, CamToolError::Conflict(_)), "{dup}");
+    let too_fast = cam_tools::save_tool(
+        &writer(&e),
+        None,
+        &aberp::cam_tools::CamToolInput {
+            spindle_rpm: 9000,
+            ..tool(7, 5.0)
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(too_fast, CamToolError::Invalid(_)), "{too_fast}");
+
+    let conn = e.db.read().unwrap();
+    let all = cam_tools::resolve_drills(&conn, TENANT, &[]).unwrap();
+    assert_eq!(
+        all.iter().map(|d| d.tool_number).collect::<Vec<_>>(),
+        [5, 6]
+    );
+    drop(conn);
+
+    // Deactivate T5: it leaves the default set and can no longer be named.
+    let off = cam_tools::save_tool(
+        &writer(&e),
+        Some(&t5.tool_id),
+        &aberp::cam_tools::CamToolInput {
+            active: false,
+            ..tool(5, 8.0)
+        },
+    )
+    .unwrap();
+    assert!(!off.active);
+    let conn = e.db.read().unwrap();
+    let rest = cam_tools::resolve_drills(&conn, TENANT, &[]).unwrap();
+    assert_eq!(rest.len(), 1);
+    let err = cam_tools::resolve_drills(&conn, TENANT, &[5]).unwrap_err();
+    assert!(
+        err.to_string().contains("T5 is not an active drill"),
+        "{err}"
+    );
+    assert_eq!(cam_tools::list_tools(&conn, TENANT).unwrap().len(), 2);
+    drop(conn);
+
+    let audited = ledger_kinds(&e)
+        .iter()
+        .filter(|k| k.as_str() == "quote.parameters_changed")
+        .count();
+    assert_eq!(audited, 3, "two creates and one update");
+}
+
+#[test]
+fn empty_tool_library_refuses_a_draft_before_freecad() {
+    use base64::Engine as _;
+    let e = env();
+    let ervin = cleared("ervin");
+    let input = cam_programs::GenerateInput {
+        step_filename: "p.step".into(),
+        step_base64: base64::engine::general_purpose::STANDARD.encode(b"ISO-10303-21;"),
+        program_number: 1,
+        through_breakthrough_mm: 1.0,
+        tool_numbers: vec![],
+        work_order_id: None,
+    };
+    // A runner pointing nowhere: reaching FreeCAD would be a different error.
+    let runner = aberp_cam_wrapper::CamRunner::new("/nonexistent", "/nonexistent", "x");
+    let err =
+        cam_programs::generate_draft(&ctx(&e, &ervin), &runner, &e._dir.path().join("w"), &input)
+            .unwrap_err();
+    assert!(err.to_string().contains("no active drill"), "{err}");
 }
