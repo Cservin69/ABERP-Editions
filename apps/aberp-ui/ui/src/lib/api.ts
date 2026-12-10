@@ -6485,3 +6485,154 @@ export async function setQcCalibrationWindow(
     body: { seconds },
   });
 }
+
+// ── ADR-0129 P1b — CNC programs (Defense only) ───────────────────────
+
+/** D8 states of a stored CNC program. Only `released` may run production. */
+export type CamState =
+  | "draft"
+  | "dry_run_recorded"
+  | "released_first_article"
+  | "released";
+
+/** The machine profile drafts are made against (D12). */
+export interface CamMachineProfile {
+  name: string;
+  control: string;
+  max_spindle_rpm: number;
+  clearance_above_part_mm: number;
+  verified: boolean;
+}
+
+export interface CamMachineInfo {
+  machine: CamMachineProfile;
+  freecad_version: string;
+}
+
+/** One drill the operator has on the machine (`aberp_cam_wrapper::Drill`). */
+export interface CamDrill {
+  tool_number: number;
+  diameter_mm: number;
+  point_angle_deg: number;
+  spindle_rpm: number;
+  feed_mm_min: number;
+  peck_depth_mm: number | null;
+}
+
+export interface CamDrilledHole {
+  x: number;
+  y: number;
+  diameter_mm: number;
+  through: boolean;
+  tool_number: number;
+  z_top: number;
+  tip_z: number;
+}
+
+export interface CamBoreNotDrilled {
+  face: string;
+  diameter_mm: number;
+  x: number;
+  y: number;
+  z: number;
+  axis: [number, number, number];
+}
+
+/** Mirrors `aberp::cam_programs::CamProgram`. */
+export interface CamProgram {
+  program_id: string;
+  program_sha256: string;
+  program_number: number;
+  step_sha256: string;
+  step_filename: string;
+  job_sha256: string | null;
+  machine_name: string;
+  machine_verified: boolean;
+  freecad_version: string;
+  request: unknown;
+  holes: CamDrilledHole[];
+  bores_not_drilled: CamBoreNotDrilled[];
+  work_order_id: string | null;
+  state: CamState;
+  created_by: string;
+  created_at_utc: string;
+}
+
+export interface CamProgramEvent {
+  event_id: string;
+  action: string;
+  from_state: string;
+  to_state: string;
+  operator_user_id: string;
+  detail: Record<string, unknown>;
+  at_utc: string;
+}
+
+export interface CamProgramDetail extends CamProgram {
+  events: CamProgramEvent[];
+}
+
+/** `POST /api/cam/programs` body (`GenerateInput`). */
+export interface CamGenerateBody {
+  step_filename: string;
+  step_base64: string;
+  program_number: number;
+  through_breakthrough_mm: number;
+  drills: CamDrill[];
+  work_order_id: string | null;
+}
+
+/** D4.3 — the dry-run record (`DryRunInput`). */
+export interface CamDryRunBody {
+  machine: string;
+  graphic_check: boolean;
+  air_cut: boolean;
+  single_block_reduced_overrides: boolean;
+  tool_lengths_checked: boolean;
+  machine_limits_checked: boolean;
+  notes: string;
+}
+
+export type CamStepBody =
+  | { step: "dry-run"; body: CamDryRunBody }
+  | { step: "release"; body: { program_sha256: string } }
+  | {
+      step: "first-article";
+      body: { passed: boolean; inspection_ref: string; notes: string };
+    }
+  | { step: "withdraw"; body: { reason: string } };
+
+export async function getCamMachine(): Promise<CamMachineInfo> {
+  return invoke<CamMachineInfo>("cam_machine");
+}
+
+export async function listCamPrograms(): Promise<CamProgram[]> {
+  return invoke<CamProgram[]>("list_cam_programs");
+}
+
+export async function getCamProgram(id: string): Promise<CamProgramDetail> {
+  return invoke<CamProgramDetail>("get_cam_program", { id });
+}
+
+/** The stored program bytes as text (Fanuc programs are ASCII). */
+export async function downloadCamProgramText(id: string): Promise<string> {
+  const bytes = await invoke<number[]>("download_cam_program", { id });
+  return new TextDecoder().decode(new Uint8Array(bytes));
+}
+
+export async function generateCamProgram(
+  body: CamGenerateBody,
+): Promise<CamProgram> {
+  return invoke<CamProgram>("generate_cam_program", { body });
+}
+
+export async function camProgramStep(
+  id: string,
+  s: CamStepBody,
+): Promise<CamProgram> {
+  return invoke<CamProgram>("cam_program_step", {
+    id,
+    step: s.step,
+    body: s.body,
+  });
+}

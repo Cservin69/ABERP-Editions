@@ -189,6 +189,8 @@ export const MODULES: ErpModule[] = [
     routes: [
       { id: "workshop", label: "Műhely / Workshop" },
       { id: "work-orders", label: "Work orders" },
+      // ADR-0129 P1b — CNC programs (FreeCAD drafts + release ceremony).
+      { id: "cnc-programs", label: "CNC-programok / CNC programs" },
       { id: "qa", label: "QA queue" },
       { id: "dispatch", label: "Dispatch" },
     ],

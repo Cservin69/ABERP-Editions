@@ -1079,6 +1079,63 @@ pub async fn delete_gear_process(state: State<'_, AppState>, id: String) -> Resu
     forward_delete(&state, &path).await
 }
 
+// ── ADR-0129 P1b — CNC programs bridge ───────────────────────────────
+// Thin forwarders to the `/api/cam` routes. Every route is Defense-gated in
+// serve.rs (403 on Portable) and the release ceremony runs there; nothing is
+// decided here.
+
+#[tauri::command]
+pub async fn cam_machine(state: State<'_, AppState>) -> Result<Value, String> {
+    forward_get(&state, "/api/cam/machine", true).await
+}
+
+#[tauri::command]
+pub async fn list_cam_programs(state: State<'_, AppState>) -> Result<Value, String> {
+    forward_get(&state, "/api/cam/programs", true).await
+}
+
+#[tauri::command]
+pub async fn get_cam_program(state: State<'_, AppState>, id: String) -> Result<Value, String> {
+    let path = format!("/api/cam/programs/{}", urlencode(&id));
+    forward_get(&state, &path, true).await
+}
+
+/// `program.nc` bytes, re-hashed server-side on read.
+#[tauri::command]
+pub async fn download_cam_program(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<u8>, String> {
+    let path = format!("/api/cam/programs/{}/program.nc", urlencode(&id));
+    forward_get_bytes(&state, &path).await
+}
+
+#[tauri::command]
+pub async fn generate_cam_program(
+    state: State<'_, AppState>,
+    body: Value,
+) -> Result<Value, String> {
+    forward_post(&state, "/api/cam/programs", body).await
+}
+
+/// One ceremony step: `dry-run`, `release`, `first-article` or `withdraw`.
+#[tauri::command]
+pub async fn cam_program_step(
+    state: State<'_, AppState>,
+    id: String,
+    step: String,
+    body: Value,
+) -> Result<Value, String> {
+    if !matches!(
+        step.as_str(),
+        "dry-run" | "release" | "first-article" | "withdraw"
+    ) {
+        return Err(format!("unknown CNC program step {step}"));
+    }
+    let path = format!("/api/cam/programs/{}/{step}", urlencode(&id));
+    forward_post(&state, &path, body).await
+}
+
 // ── ADR-0112 Part C (D-19 C2) — quoting_drilling_rates CRUD bridge ───
 // Thin HTTPS forwarders to the serve.rs routes, which are Defense-gated: a
 // Portable build's routes answer 403, and forward_* surfaces that to the SPA

@@ -55,6 +55,7 @@ const ALL_APP_ROUTES: AppRoute[] = [
   // S443 / ADR-0092 — QC inspection plans.
   "inspection-plans",
   "work-orders",
+  "cnc-programs",
   "qa",
   "dispatch",
   "workshop",
@@ -124,6 +125,7 @@ const EXPECTED_OWNER: Partial<Record<AppRoute, ErpModuleId>> = {
   "avl-vendors": "master-data",
   // S232 / PR-228 / ADR-0062 — Stage 3 Phase γ Production module.
   "work-orders": "production",
+  "cnc-programs": "production",
   // S233 / PR-229 / ADR-0063 — QA queue route lives in the same module.
   qa: "production",
   // S234 / PR-230 / ADR-0064 — Dispatch board lives in the same module
@@ -192,6 +194,7 @@ const EXPECTED_AREA: Record<AppRoute, ErpArea> = {
   // S232 / PR-228 / ADR-0062 — Production is operational (daily-driver
   // shop-floor workflow). S233 added QA queue alongside.
   "work-orders": "operational",
+  "cnc-programs": "operational",
   qa: "operational",
   // S234 / PR-230 / ADR-0064 — Dispatch board (operational).
   dispatch: "operational",

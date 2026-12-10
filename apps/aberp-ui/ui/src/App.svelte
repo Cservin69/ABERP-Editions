@@ -113,6 +113,7 @@
   import QuotingStockAdjustmentsList from "./routes/QuotingStockAdjustmentsList.svelte";
   import MachineRatesList from "./routes/MachineRatesList.svelte";
   import DrillingRatesList from "./routes/DrillingRatesList.svelte";
+  import CncPrograms from "./routes/CncPrograms.svelte";
   import GearProcessesList from "./routes/GearProcessesList.svelte";
   import QuotingToleranceCostRatesList from "./routes/QuotingToleranceCostRatesList.svelte";
   // S273 / PR-262 / ADR-0069 — material-side Inventory Balances view.
@@ -806,6 +807,8 @@
           <MarginProfilesList />
         {:else if route === "avl-vendors"}
           <AvlVendorsList />
+        {:else if route === "cnc-programs"}
+          <CncPrograms />
         {:else if route === "work-orders"}
           <WorkOrdersList />
         {:else if route === "qa"}
