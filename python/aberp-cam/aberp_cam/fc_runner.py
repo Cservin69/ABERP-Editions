@@ -25,7 +25,8 @@ import sys
 import traceback
 
 from aberp_cam import SCHEMA_VERSION
-from aberp_cam.fanuc_check import check_program
+from aberp_cam import milling
+from aberp_cam.fanuc_check import check_heights, check_program
 from aberp_cam.holes import HoleError, HoleFace, assign_drills, merge_faces, tip_z
 from aberp_cam.request import RequestError, parse_request
 
@@ -151,6 +152,8 @@ def run(request_path, out_dir):
     from Path.Base import Drillable
     from Path.Main.Job import Create as CreateJob
     from Path.Op.Drilling import Create as CreateDrilling
+    from Path.Op.PocketShape import Create as CreatePocket
+    from Path.Op.Profile import Create as CreateProfile
     from Path.Post.Processor import PostProcessorFactory
     from Path.Tool.Bit import ToolBit
     from Path.Tool.Controller import Create as CreateTC
@@ -173,11 +176,24 @@ def run(request_path, out_dir):
     model = job.Model.Group[0]
     mshape = model.Shape
 
+    pockets, not_milled = milling.plan_pockets(
+        mshape, req.mills, [d.diameter_mm for d in req.drills], req.mill_pockets
+    )
+    pocket_walls = {w for r, _ in pockets for w in r.walls}
+    outline_mill = None
+    if req.mill_outline:
+        try:
+            outline_mill = milling.plan_outline(mshape, req.mills)
+        except ValueError as e:
+            raise HoleError(f"outline: {e}") from e
+
     # One flat top setup: holes whose axis is +Z only. Anything else on the
     # part is reported, not drilled.
     targets = Drillable.getDrillableTargets(model, None, FreeCAD.Vector(0, 0, 1))
     faces = []
     for _, name in targets:
+        if name in pocket_walls:
+            continue  # a round recess or a pocket corner: milled, not drilled
         face = mshape.getElement(name)
         faces.append(
             HoleFace(
@@ -192,15 +208,66 @@ def run(request_path, out_dir):
         )
     holes = merge_faces(faces)
     _refuse_countersinks(mshape, holes)
-    not_drilled = _bores_not_drilled(mshape, {f.face for f in faces})
-    if not holes:
-        raise HoleError("no holes drillable from the top (+Z) were found")
+    not_drilled = _bores_not_drilled(mshape, {f.face for f in faces} | pocket_walls)
+    if not holes and not pockets and outline_mill is None:
+        raise HoleError("no holes drillable from the top (+Z) were found" if not req.mills else "nothing to drill or mill was found")
     by_tool = assign_drills(holes, req.drills)
     drills = {d.tool_number: d for d in req.drills}
 
     part_top = mshape.BoundBox.ZMax
+    part_bottom = mshape.BoundBox.ZMin
+    clearance_z = part_top + req.machine.clearance_above_part_mm
+    # Travel and R height come from the PART's top, never the hole's: FreeCAD
+    # does not check the traverse between holes, and two holes in separate
+    # recesses have a wall between them (ADR-0129 D24).
+    safe_z = min(part_top + 2.0, clearance_z)
+    lowest_z = part_top
     controllers = []
     report = []
+    milled = []
+    mill_tcs = {}
+
+    def mill_controller(m):
+        if m.tool_number not in mill_tcs:
+            bit = ToolBit.from_dict(
+                {
+                    "version": 2,
+                    "name": f"End mill D{m.diameter_mm:g}",
+                    "shape": "endmill",
+                    "attribute": {},
+                    "parameter": {"Diameter": f"{m.diameter_mm} mm"},
+                }
+            )
+            tc = CreateTC(f"TC_T{m.tool_number}")
+            tc.Tool = bit.attach_to_doc(doc=doc)
+            tc.ToolNumber = m.tool_number
+            tc.SpindleSpeed = float(m.spindle_rpm)
+            tc.HorizFeed = m.feed_mm_min / 60.0
+            tc.VertFeed = m.plunge_feed_mm_min / 60.0
+            mill_tcs[m.tool_number] = tc
+            controllers.append(tc)
+        return mill_tcs[m.tool_number]
+
+    def heights(op, m, final):
+        milling.set_heights(
+            op, start=part_top, final=final, safe=safe_z, clearance=clearance_z,
+            step_down=m.step_down_mm, clear_expr=_clear_expr,
+        )
+
+    # Order: pockets, holes, outline last (it is what frees the part's sides).
+    for r, m in sorted(pockets, key=lambda p: p[1].tool_number):
+        op = CreatePocket(f"Pocket_T{m.tool_number}_{r.name}", parentJob=job)
+        op.ToolController = mill_controller(m)
+        op.Base = [(model, [r.name])]
+        op.UseOutline = True  # a hole in the floor is not an island
+        op.ClearingPattern = "Offset"
+        op.CutMode = "Climb"
+        op.StepOver = 40
+        heights(op, m, r.z)
+        lowest_z = min(lowest_z, r.z)
+        milled.append({"kind": "pocket", "face": r.name, "tool_number": m.tool_number,
+                       "z_top": round(part_top, 4), "z_bottom": round(r.z, 4)})
+
     for tool_number in sorted(by_tool):
         d = drills[tool_number]
         bit = ToolBit.from_dict(
@@ -250,11 +317,9 @@ def run(request_path, out_dir):
                 _clear_expr(op, prop)
             op.StartDepth = top
             op.FinalDepth = z
-            op.ClearanceHeight = part_top + req.machine.clearance_above_part_mm
-            # Travel and R height come from the PART's top, never the hole's:
-            # FreeCAD does not check the traverse between holes, and two holes
-            # in separate recesses have a wall between them (ADR-0129 D24).
-            op.SafeHeight = min(part_top + 2.0, op.ClearanceHeight.Value)
+            op.ClearanceHeight = clearance_z
+            op.SafeHeight = safe_z
+            lowest_z = min(lowest_z, z)
             if d.peck_depth_mm is not None:
                 op.PeckEnabled = True
                 op.PeckDepth = d.peck_depth_mm
@@ -270,8 +335,26 @@ def run(request_path, out_dir):
                         "tip_z": z,
                     }
                 )
+
+    if outline_mill is not None:
+        m = outline_mill
+        op = CreateProfile(f"Outline_T{m.tool_number}", parentJob=job)
+        op.ToolController = mill_controller(m)
+        op.Side = "Outside"
+        op.UseComp = True
+        op.processHoles = False
+        op.processPerimeter = True
+        heights(op, m, part_bottom)
+        lowest_z = min(lowest_z, part_bottom)
+        milled.append({"kind": "outline", "face": None, "tool_number": m.tool_number,
+                       "z_top": round(part_top, 4), "z_bottom": round(part_bottom, 4)})
     job.Tools.Group = controllers
     doc.recompute()
+
+    # An operation FreeCAD quietly made nothing of must not look done.
+    for op in job.Operations.Group:
+        if not any(c.Name in ("G1", "G2", "G3", "G81", "G83") for c in op.Path.Commands):
+            raise HoleError(f"FreeCAD made no cutting moves for {op.Label}")
 
     post = PostProcessorFactory.get_post_processor(job, req.machine.control)
     if not hasattr(post, "apply_configuration_bundle"):
@@ -289,6 +372,7 @@ def run(request_path, out_dir):
     doc.saveAs(os.path.join(out_dir, "job.FCStd"))
 
     violations = check_program(program, program_number=req.program_number)
+    violations += check_heights(program, safe_z=safe_z, lowest_z=lowest_z)
     report.sort(key=lambda r: (r["tool_number"], r["x"], r["y"]))
     _write_result(
         out_dir,
@@ -301,6 +385,8 @@ def run(request_path, out_dir):
             "program_sha256": hashlib.sha256(program.encode("ascii")).hexdigest(),
             "holes": report,
             "bores_not_drilled": not_drilled,
+            "milled": milled,
+            "not_milled": not_milled,
             "violations": violations,
         },
     )

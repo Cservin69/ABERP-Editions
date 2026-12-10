@@ -126,7 +126,7 @@ the first call site in P1 has it.
 |---|---|---|
 | P0 | This ADR, `python/aberp-cam`, `crates/aberp-cam-wrapper`, Defense gate, drilling on one flat top setup, Fanuc post, golden test | merged (PR 65) |
 | P1 | Encrypted content-addressed program store, release ceremony and first-article state (D4), API (P1a, D7–D14, PR 66); CNC programs screen (P1b, D15–D18) | in progress |
-| P2 | P2a: tool library, drafts from it, cycle-time estimate (D19–D22). P2b: profile / pocket from reviewed job templates | in progress |
+| P2 | P2a: tool library, drafts from it, cycle-time estimate (D19–D22). P2b: pocket / outline milling (D25–D30) | built |
 | P3 | MTConnect confirms the running program is the released one; probe results link to the program | later |
 
 ## P1 decision log (2026-12-09)
@@ -271,6 +271,44 @@ height is now 2 mm above the part's top for every hole. A recessed hole is
 fed through air for the depth of its recess: slower, and safe even when the
 recess has not been cut yet. Programs drafted before this fix on parts with
 recessed holes must be drafted again.
+
+## P2b decision log (2026-12-10)
+
+**D25 — "Reviewed template" means code, not a file.** The two milling
+operations, closed pocket and outside outline, are fixed in
+`aberp_cam/milling.py` and reviewed in the PR: climb cut, 40% step-over, full
+depth in the tool's step-downs. A FreeCAD template file would be a second,
+unreviewed source of cutting parameters. Adaptive clearing is left out.
+
+**D26 — Mill a recess only when all of it can be milled.** A recess is a
+pocket when it has a flat floor facing up, vertical walls all round, and
+nothing above the floor. The end mill is the largest in the draft that
+reaches every corner and is long enough, measured from the part's top.
+Anything else (open slots, islands, sharp corners, too-short tools) is
+listed on the program with the reason. A round recess with a drill of its
+size is drilled as before.
+
+**D27 — The outline needs a person's word about clamps.** FreeCAD does not
+know the vice. The outline is off by default, and the runner refuses it
+unless the person asking confirmed nothing holds the part by its sides. It
+stops at the part's bottom face.
+
+**D28 — Posted heights are checked against the part.** The runner refuses a
+program that rapids sideways lower than 2 mm above the part, or goes below
+the deepest planned cut. This check would have caught D24. Both checkers
+(Python and Rust) also refuse a cutting move before the tool's length
+offset.
+
+**D29 — End mills in the library must be centre-cutting**, and the kind says
+so (`centre_cutting_end_mill`), because the programs plunge straight down.
+Each carries a plunge feed, a step down and a maximum depth.
+
+**D30 — Request/result schema 2.** An old runner would have ignored the
+milling fields without a word, so the version moves and the two sides refuse
+each other. Drafts already stored are unaffected.
+
+Not modelled, so for the dry run to find: the blank's real size, the vice
+and clamps, and the tool holder beyond the maximum depth.
 
 ## Consequences
 

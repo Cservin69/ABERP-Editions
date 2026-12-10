@@ -5,6 +5,8 @@ import {
   bytesToBase64,
   camDownloadName,
   camActions,
+  KIND_MILL,
+  asKind,
   duplicateDiameters,
   dryRunMissing,
   emptyDryRun,
@@ -82,6 +84,19 @@ describe("toolProblems", () => {
     ]);
     expect(toolProblems({ ...newTool(1), description: "a (b)" }, 8000)).toHaveLength(1);
     expect(toolProblems({ ...newTool(0) }, 8000)).toEqual(["tool number must be 1 to 999"]);
+  });
+});
+
+describe("asKind", () => {
+  it("an end mill needs its own values and drops the drill's", () => {
+    const m = asKind({ ...newTool(3), peck_depth_mm: 2 }, KIND_MILL);
+    expect(m.peck_depth_mm).toBeNull();
+    expect(toolProblems(m, 8000)).toEqual([]);
+    expect(toolProblems({ ...m, max_depth_mm: null }, 8000)).toHaveLength(1);
+    const d = asKind(m, "drill");
+    expect(d.max_depth_mm).toBeNull();
+    expect(d.point_angle_deg).toBe(118);
+    expect(toolProblems(d, 8000)).toEqual([]);
   });
 });
 

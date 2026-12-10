@@ -5,7 +5,7 @@
 //! operator and comparing programs, never an actual. It is not written into
 //! quote calibration (which learns from recorded actual times only).
 //!
-//! Handles what the runner posts: G0/G1 (G2/G3 as their chord), G90/G91,
+//! Handles what the runner posts: G0/G1, G2/G3 arcs with I/J centres, G90/G91,
 //! G28 (position becomes unknown), G4 dwell, M6 tool changes, and the drilling
 //! cycles G73/G81/G82/G83 with G98/G99 return and G80 cancel. A move from an
 //! unknown position is costed only on the axes that were known: the program's
@@ -42,7 +42,7 @@ enum Cycle {
 struct State {
     pos: [Option<f64>; 3],
     absolute: bool,
-    motion: u8, // 0 rapid, 1 feed (2/3 treated as 1)
+    motion: u8, // 0 rapid, 1 feed, 2 clockwise arc, 3 counter-clockwise
     feed: Option<f64>,
     cycle: Cycle,
     cycle_initial_z: Option<f64>,
@@ -99,6 +99,27 @@ fn dist(a: [Option<f64>; 3], b: [Option<f64>; 3]) -> f64 {
         }
     }
     sum.sqrt()
+}
+
+/// Length of an XY arc about (start + I,J), with any Z change added. A
+/// block that ends where it began is a full circle.
+fn arc(a: [Option<f64>; 3], b: [Option<f64>; 3], i: f64, j: f64, clockwise: bool) -> f64 {
+    let (Some(x0), Some(y0), Some(x1), Some(y1)) = (a[0], a[1], b[0], b[1]) else {
+        return dist(a, b);
+    };
+    let (cx, cy) = (x0 + i, y0 + j);
+    let start = (y0 - cy).atan2(x0 - cx);
+    let end = (y1 - cy).atan2(x1 - cx);
+    let turn = if clockwise { start - end } else { end - start };
+    let mut sweep = turn.rem_euclid(std::f64::consts::TAU);
+    if (x1 - x0).hypot(y1 - y0) < 1e-6 {
+        sweep = std::f64::consts::TAU;
+    }
+    let dz = match (a[2], b[2]) {
+        (Some(p), Some(q)) => q - p,
+        _ => 0.0,
+    };
+    (i.hypot(j) * sweep).hypot(dz)
 }
 
 /// Estimate the run time of `program`.
@@ -182,7 +203,7 @@ pub fn estimate(program: &str, p: EstimateParams) -> CycleTimeEstimate {
                 dwell: c == 82.0,
             };
         }
-        for (code, m) in [(0.0, 0u8), (1.0, 1), (2.0, 1), (3.0, 1)] {
+        for (code, m) in [(0.0, 0u8), (1.0, 1), (2.0, 2), (3.0, 3)] {
             if has_g(code) {
                 s.motion = m;
                 s.cycle = Cycle::None;
@@ -263,7 +284,12 @@ pub fn estimate(program: &str, p: EstimateParams) -> CycleTimeEstimate {
                 if !moved {
                     continue;
                 }
-                let d = dist(s.pos, target);
+                let d = match (s.motion, val('I'), val('J')) {
+                    (m @ 2..=3, i, j) if i.is_some() || j.is_some() => {
+                        arc(s.pos, target, i.unwrap_or(0.0), j.unwrap_or(0.0), m == 2)
+                    }
+                    _ => dist(s.pos, target),
+                };
                 if s.motion == 0 {
                     rapid(d, &mut e);
                 } else {
@@ -345,6 +371,21 @@ M30
             close(e.rapid_s, (18.0 + 24.0 + 12.0) / 24_000.0 * 60.0),
             "{e:?}"
         );
+    }
+
+    #[test]
+    fn arcs_cost_their_length() {
+        use std::f64::consts::PI;
+        // A quarter turn each way, then a full circle, all radius 10.
+        for (nc, turns) in [
+            ("G2 X10 Y10 I10 J0 F600", 0.25),
+            ("G3 X10 Y-10 I10 J0 F600", 0.25),
+            ("G2 X0 Y0 I10 J0 F600", 1.0),
+        ] {
+            let e = estimate(&format!("G90\nG0 X0 Y0 Z0\n{nc}\n"), P);
+            let mm = turns * 2.0 * PI * 10.0;
+            assert!(close(e.feed_s, mm / 600.0 * 60.0), "{nc}: {e:?}");
+        }
     }
 
     #[test]

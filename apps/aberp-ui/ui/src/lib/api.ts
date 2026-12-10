@@ -6532,6 +6532,22 @@ export interface CamTool {
   active: boolean;
   updated_by: string;
   updated_at_utc: string;
+  /** End mills only (P2b). */
+  plunge_feed_mm_min: number | null;
+  step_down_mm: number | null;
+  max_depth_mm: number | null;
+}
+
+/** P2b: what a program mills, and the recesses it leaves alone. */
+export interface CamMilling {
+  milled: {
+    kind: "pocket" | "outline";
+    face: string | null;
+    tool_number: number;
+    z_top: number;
+    z_bottom: number;
+  }[];
+  not_milled: { face: string; x: number; y: number; z: number; reason: string }[];
 }
 
 export interface CamToolInput {
@@ -6544,6 +6560,9 @@ export interface CamToolInput {
   peck_depth_mm: number | null;
   description: string;
   active: boolean;
+  plunge_feed_mm_min: number | null;
+  step_down_mm: number | null;
+  max_depth_mm: number | null;
 }
 
 export interface CamMachineInfo {
@@ -6599,6 +6618,7 @@ export interface CamProgram {
   created_by: string;
   created_at_utc: string;
   cycle_time: CamCycleTime | null;
+  milling: CamMilling | null;
 }
 
 export interface CamProgramEvent {
@@ -6623,6 +6643,9 @@ export interface CamGenerateBody {
   through_breakthrough_mm: number;
   /** T numbers from the tool library (D20); empty = every active drill. */
   tool_numbers: number[];
+  mill_pockets: boolean;
+  mill_outline: boolean;
+  outline_clear_of_clamps: boolean;
   work_order_id: string | null;
 }
 

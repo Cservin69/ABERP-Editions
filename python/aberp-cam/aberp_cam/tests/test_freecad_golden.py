@@ -44,7 +44,7 @@ def run(tmp_path, request):
 
 def request(**overrides):
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "step_path": str(FIXTURE),
         "program_number": 1001,
         "through_breakthrough_mm": 1.0,

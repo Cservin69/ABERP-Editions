@@ -36,6 +36,10 @@ fn request(step: &Path) -> CamRequest {
             feed_mm_min: 120.0,
             peck_depth_mm: None,
         }],
+        mills: vec![],
+        mill_pockets: false,
+        mill_outline: false,
+        outline_clear_of_clamps: false,
     }
 }
 
@@ -57,7 +61,7 @@ fn stub(dir: &Path, result: &str, program: Option<&str>, code: i32, sleep_s: u32
 
 fn ok_result(version: &str, sha: &str) -> String {
     format!(
-        r#"{{"schema_version":1,"ok":true,"error":null,"freecad_version":"{version}","program_file":"program.nc","program_sha256":"{sha}","holes":[{{"x":20.0,"y":20.0,"diameter_mm":8.0,"through":true,"tool_number":5,"z_top":12.0,"tip_z":-3.4034}}],"bores_not_drilled":[],"violations":[]}}"#
+        r#"{{"schema_version":2,"ok":true,"error":null,"freecad_version":"{version}","program_file":"program.nc","program_sha256":"{sha}","holes":[{{"x":20.0,"y":20.0,"diameter_mm":8.0,"through":true,"tool_number":5,"z_top":12.0,"tip_z":-3.4034}}],"bores_not_drilled":[],"violations":[]}}"#
     )
 }
 
@@ -98,7 +102,7 @@ fn good_result_gives_a_draft_and_isolates_freecad_home() {
     assert_eq!(home.trim(), c.out.join(".freecad-home").to_str().unwrap());
     let req: serde_json::Value =
         serde_json::from_slice(&fs::read(c.out.join("request.json")).unwrap()).unwrap();
-    assert_eq!(req["schema_version"], 1);
+    assert_eq!(req["schema_version"], 2);
 }
 
 #[test]
@@ -124,7 +128,7 @@ fn other_freecad_build_is_refused() {
 
 #[test]
 fn runner_violations_reject_the_program() {
-    let result = r#"{"schema_version":1,"ok":false,"error":null,"violations":["G43 without a Z word moves the axis by the offset: G43 H1"]}"#;
+    let result = r#"{"schema_version":2,"ok":false,"error":null,"violations":["G43 without a Z word moves the axis by the offset: G43 H1"]}"#;
     let c = case(result, Some(PROGRAM), 3);
     match runner(&c.bin).run(&request(&c.step), &c.out).unwrap_err() {
         CamError::ProgramRejected { violations } => {
@@ -137,7 +141,7 @@ fn runner_violations_reject_the_program() {
 
 #[test]
 fn refused_job_carries_the_reason() {
-    let result = r#"{"schema_version":1,"ok":false,"error":"HoleError: no drill in the request for hole diameter(s) [8.5] mm","violations":[]}"#;
+    let result = r#"{"schema_version":2,"ok":false,"error":"HoleError: no drill in the request for hole diameter(s) [8.5] mm","violations":[]}"#;
     let c = case(result, None, 2);
     match runner(&c.bin).run(&request(&c.step), &c.out).unwrap_err() {
         CamError::JobRefused(reason) => assert!(reason.contains("[8.5]")),
@@ -147,10 +151,10 @@ fn refused_job_carries_the_reason() {
 
 #[test]
 fn schema_mismatch_is_refused() {
-    let c = case(r#"{"schema_version":2,"ok":true}"#, Some(PROGRAM), 0);
+    let c = case(r#"{"schema_version":1,"ok":true}"#, Some(PROGRAM), 0);
     let err = runner(&c.bin).run(&request(&c.step), &c.out).unwrap_err();
     assert!(
-        matches!(err, CamError::SchemaVersionMismatch { got: 2, .. }),
+        matches!(err, CamError::SchemaVersionMismatch { got: 1, .. }),
         "{err}"
     );
 }

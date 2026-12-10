@@ -117,6 +117,7 @@ fn draft(e: &Env, who: &dyn DigitalIdProvider) -> cam_programs::CamProgram {
             request: serde_json::json!({"program_number": 1001}),
             holes: serde_json::json!([{"x": 20.0, "y": 20.0}]),
             bores_not_drilled: serde_json::json!([]),
+            milling: Default::default(),
             work_order_id: Some("wo_1"),
         },
     )
@@ -418,6 +419,7 @@ fn a_program_failing_the_fanuc_check_is_never_stored() {
             request: serde_json::Value::Null,
             holes: serde_json::json!([]),
             bores_not_drilled: serde_json::json!([]),
+            milling: Default::default(),
             work_order_id: None,
         },
     )
@@ -458,6 +460,9 @@ fn real_freecad_makes_a_stored_draft() {
         program_number: 1001,
         through_breakthrough_mm: 1.0,
         tool_numbers: vec![5],
+        mill_pockets: false,
+        mill_outline: false,
+        outline_clear_of_clamps: false,
         work_order_id: None,
     };
     let p = cam_programs::generate_draft(&ctx(&e, &ervin), &runner, &work, &input).unwrap();
@@ -552,6 +557,9 @@ fn tool(n: u32, d: f64) -> aberp::cam_tools::CamToolInput {
         peck_depth_mm: None,
         description: format!("drill {d} mm"),
         active: true,
+        plunge_feed_mm_min: None,
+        step_down_mm: None,
+        max_depth_mm: None,
     }
 }
 
@@ -581,7 +589,9 @@ fn tool_library_feeds_drafts_and_is_audited() {
     assert!(matches!(too_fast, CamToolError::Invalid(_)), "{too_fast}");
 
     let conn = e.db.read().unwrap();
-    let all = cam_tools::resolve_drills(&conn, TENANT, &[]).unwrap();
+    let all = cam_tools::resolve_tools(&conn, TENANT, &[], false)
+        .unwrap()
+        .0;
     assert_eq!(
         all.iter().map(|d| d.tool_number).collect::<Vec<_>>(),
         [5, 6]
@@ -600,9 +610,11 @@ fn tool_library_feeds_drafts_and_is_audited() {
     .unwrap();
     assert!(!off.active);
     let conn = e.db.read().unwrap();
-    let rest = cam_tools::resolve_drills(&conn, TENANT, &[]).unwrap();
+    let rest = cam_tools::resolve_tools(&conn, TENANT, &[], false)
+        .unwrap()
+        .0;
     assert_eq!(rest.len(), 1);
-    let err = cam_tools::resolve_drills(&conn, TENANT, &[5]).unwrap_err();
+    let err = cam_tools::resolve_tools(&conn, TENANT, &[5], false).unwrap_err();
     assert!(
         err.to_string().contains("T5 is not an active drill"),
         "{err}"
@@ -628,6 +640,9 @@ fn empty_tool_library_refuses_a_draft_before_freecad() {
         program_number: 1,
         through_breakthrough_mm: 1.0,
         tool_numbers: vec![],
+        mill_pockets: false,
+        mill_outline: false,
+        outline_clear_of_clamps: false,
         work_order_id: None,
     };
     // A runner pointing nowhere: reaching FreeCAD would be a different error.
@@ -636,4 +651,117 @@ fn empty_tool_library_refuses_a_draft_before_freecad() {
         cam_programs::generate_draft(&ctx(&e, &ervin), &runner, &e._dir.path().join("w"), &input)
             .unwrap_err();
     assert!(err.to_string().contains("no active drill"), "{err}");
+}
+
+fn end_mill(n: u32, d: f64) -> aberp::cam_tools::CamToolInput {
+    aberp::cam_tools::CamToolInput {
+        kind: "centre_cutting_end_mill".into(),
+        point_angle_deg: 180.0,
+        spindle_rpm: 4000,
+        feed_mm_min: 600.0,
+        plunge_feed_mm_min: Some(180.0),
+        step_down_mm: Some(4.0),
+        max_depth_mm: Some(25.0),
+        description: format!("end mill {d} mm"),
+        ..tool(n, d)
+    }
+}
+
+/// P2b — end mills take part only in a draft that mills.
+#[test]
+fn end_mills_join_only_a_milling_draft() {
+    use aberp::cam_tools::{resolve_tools, save_tool};
+    let e = env();
+    add_tool(&e, 5, 8.0);
+    let none = resolve_tools(&e.db.read().unwrap(), TENANT, &[], true).unwrap_err();
+    assert!(
+        none.to_string().contains("needs an active end mill"),
+        "{none}"
+    );
+    let saved = save_tool(&writer(&e), None, &end_mill(3, 10.0)).unwrap();
+    assert_eq!(saved.max_depth_mm, Some(25.0));
+
+    let conn = e.db.read().unwrap();
+    let (d, m) = resolve_tools(&conn, TENANT, &[], false).unwrap();
+    assert_eq!((d.len(), m.len()), (1, 0));
+    let (d, m) = resolve_tools(&conn, TENANT, &[3], true).unwrap();
+    assert_eq!((d.len(), m.len()), (0, 1));
+    assert_eq!(m[0].plunge_feed_mm_min, 180.0);
+    let err = resolve_tools(&conn, TENANT, &[3], false).unwrap_err();
+    assert!(
+        err.to_string().contains("T3 is not an active drill"),
+        "{err}"
+    );
+}
+
+/// A P2a database gains the new columns and keeps its rows.
+#[test]
+fn p2a_tables_migrate() {
+    let conn = duckdb::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE cam_tools (tool_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, \
+         tool_number INTEGER NOT NULL, kind TEXT NOT NULL, diameter_mm DOUBLE NOT NULL, \
+         point_angle_deg DOUBLE NOT NULL, spindle_rpm INTEGER NOT NULL, feed_mm_min DOUBLE NOT NULL, \
+         peck_depth_mm DOUBLE, description TEXT NOT NULL, active BOOLEAN NOT NULL, \
+         updated_by TEXT NOT NULL, updated_at_utc TEXT NOT NULL); \
+         INSERT INTO cam_tools VALUES ('ctl_1','t',5,'drill',8,118,2000,120,NULL,'',true,'op','t');",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        aberp::cam_tools::ensure_schema(&conn).unwrap();
+    }
+    let rows = aberp::cam_tools::list_tools(&conn, "t").unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].max_depth_mm, None);
+}
+
+/// P2b through real FreeCAD and the store: the outline of the fixture plate.
+#[test]
+fn real_freecad_mills_an_outline_into_a_stored_draft() {
+    use base64::Engine as _;
+    let runner = cam_programs::default_runner();
+    let fc = std::env::var("ABERP_FREECAD_CMD").unwrap_or_else(|_| {
+        "/Applications/FreeCAD.app/Contents/Resources/bin/freecadcmd".to_string()
+    });
+    if !std::path::Path::new(&fc).is_file() {
+        eprintln!("skipping: no FreeCAD at {fc}");
+        return;
+    }
+    let e = env();
+    let ervin = cleared("ervin");
+    add_tool(&e, 5, 8.0);
+    aberp::cam_tools::save_tool(&writer(&e), None, &end_mill(3, 10.0)).unwrap();
+    let step = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../python/aberp-cad-extract/aberp_cad_extract/tests/fixtures/plate_4_through_holes.step"
+    ))
+    .unwrap();
+    let mut input = cam_programs::GenerateInput {
+        step_filename: "plate.step".into(),
+        step_base64: base64::engine::general_purpose::STANDARD.encode(step),
+        program_number: 1002,
+        through_breakthrough_mm: 1.0,
+        tool_numbers: vec![],
+        mill_pockets: false,
+        mill_outline: true,
+        outline_clear_of_clamps: false,
+        work_order_id: None,
+    };
+    let work = e._dir.path().join("w");
+    let unconfirmed =
+        cam_programs::generate_draft(&ctx(&e, &ervin), &runner, &work, &input).unwrap_err();
+    assert!(unconfirmed.to_string().contains("clamps"), "{unconfirmed}");
+    input.outline_clear_of_clamps = true;
+    let p = cam_programs::generate_draft(&ctx(&e, &ervin), &runner, &work, &input).unwrap();
+    let conn = e.db.read().unwrap();
+    let stored = cam_programs::get_program(&conn, TENANT, &p.program_id)
+        .unwrap()
+        .unwrap();
+    let milled = stored.milling.expect("milling").milled;
+    assert_eq!(milled.len(), 1);
+    assert_eq!(
+        (milled[0].kind.as_str(), milled[0].tool_number),
+        ("outline", 3)
+    );
+    assert_eq!(stored.cycle_time.unwrap().tool_changes, 2);
 }

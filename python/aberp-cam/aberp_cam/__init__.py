@@ -6,4 +6,4 @@ The wire contract with `crates/aberp-cam-wrapper` is two JSON files:
 wrapper together; each side pins the literal in its own tests.
 """
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2

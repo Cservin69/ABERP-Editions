@@ -179,6 +179,13 @@ pub fn check_program(text: &str, program_number: u32) -> Vec<String> {
             }
             offsets.extend(h);
         }
+        if ["G1", "G2", "G3"].iter().any(|g| gs.contains(*g)) {
+            if let Some(&t) = tools_loaded.last() {
+                if !offsets.contains(&t) {
+                    v.push(format!("cutting move before G43 H{t} for tool T{t}: {ln}"));
+                }
+            }
+        }
         let cycle: Vec<&str> = CANNED_CYCLES
             .iter()
             .copied()
@@ -333,5 +340,12 @@ G0 Z18.000
         let text = GOOD.replace("M30\n", "(M30)\n");
         assert!(check_program(&text, 1001)
             .contains(&"program does not end with M30 before the closing %".to_string()));
+    }
+
+    #[test]
+    fn cutting_before_the_length_offset_is_caught() {
+        let bad = "%\nO7\nM6 T3\nG1 X1.0 F10\nM30\n%";
+        assert!(check_program(bad, 7)
+            .contains(&"cutting move before G43 H3 for tool T3: G1 X1.0 F10".to_string()));
     }
 }

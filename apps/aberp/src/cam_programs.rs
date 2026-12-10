@@ -285,7 +285,8 @@ CREATE TABLE IF NOT EXISTS cam_programs (
     state                   TEXT NOT NULL,
     created_by              TEXT NOT NULL,
     created_at_utc          TEXT NOT NULL,
-    cycle_time_json         TEXT
+    cycle_time_json         TEXT,
+    milling_json            TEXT
 );
 CREATE TABLE IF NOT EXISTS cam_program_events (
     event_id         TEXT PRIMARY KEY,
@@ -308,6 +309,8 @@ pub fn ensure_schema(conn: &Connection) -> anyhow::Result<()> {
         .context("ensure cam_programs schema")?;
     // P2a (D22) — a table made by P1a gains the estimate column.
     conn.execute_batch("ALTER TABLE cam_programs ADD COLUMN IF NOT EXISTS cycle_time_json TEXT;")
+        .context("ensure cam_programs cycle time column")?;
+    conn.execute_batch("ALTER TABLE cam_programs ADD COLUMN IF NOT EXISTS milling_json TEXT;")
         .context("ensure cam_programs schema")?;
     Ok(())
 }
@@ -334,6 +337,8 @@ pub struct CamProgram {
     pub created_at_utc: String,
     /// D22 — estimate from the posted program; `None` on rows made before P2a.
     pub cycle_time: Option<aberp_cam_wrapper::cycle_time::CycleTimeEstimate>,
+    /// P2b — what is milled and what was left; `None` on older rows.
+    pub milling: Option<aberp_cam_wrapper::Milling>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -357,7 +362,7 @@ pub struct CamProgramDetail {
 const SELECT_PROGRAM: &str = "SELECT program_id, program_sha256, program_number, step_sha256, \
      step_filename, job_sha256, machine_name, machine_verified, freecad_version, request_json, \
      holes_json, bores_not_drilled_json, work_order_id, state, created_by, created_at_utc, \
-     cycle_time_json FROM cam_programs";
+     cycle_time_json, milling_json FROM cam_programs";
 
 fn json_col(s: String) -> serde_json::Value {
     serde_json::from_str(&s).unwrap_or(serde_json::Value::Null)
@@ -386,6 +391,9 @@ fn row_to_program(r: &duckdb::Row) -> duckdb::Result<CamProgram> {
         created_at_utc: r.get(15)?,
         cycle_time: r
             .get::<_, Option<String>>(16)?
+            .and_then(|j| serde_json::from_str(&j).ok()),
+        milling: r
+            .get::<_, Option<String>>(17)?
             .and_then(|j| serde_json::from_str(&j).ok()),
     })
 }
@@ -618,6 +626,7 @@ pub struct NewDraft<'a> {
     pub request: serde_json::Value,
     pub holes: serde_json::Value,
     pub bores_not_drilled: serde_json::Value,
+    pub milling: aberp_cam_wrapper::Milling,
     pub work_order_id: Option<&'a str>,
 }
 
@@ -673,6 +682,7 @@ pub fn store_draft(ctx: &CamCtx<'_>, d: NewDraft<'_>) -> Result<CamProgram> {
             text,
             d.machine.estimate_params(),
         )),
+        milling: Some(d.milling),
     };
 
     let mut guard = ctx.db.write().map_err(|e| anyhow!("shared writer: {e}"))?;
@@ -694,6 +704,8 @@ pub fn store_draft(ctx: &CamCtx<'_>, d: NewDraft<'_>) -> Result<CamProgram> {
             "freecad_version": program.freecad_version,
             "hole_count": program.holes.as_array().map_or(0, Vec::len),
             "bores_not_drilled": program.bores_not_drilled.as_array().map_or(0, Vec::len),
+            "milled": program.milling.as_ref().map_or(0, |m| m.milled.len()),
+            "not_milled": program.milling.as_ref().map_or(0, |m| m.not_milled.len()),
             "work_order_id": program.work_order_id,
             "operator_user_id": operator.id,
         }),
@@ -703,8 +715,8 @@ pub fn store_draft(ctx: &CamCtx<'_>, d: NewDraft<'_>) -> Result<CamProgram> {
         "INSERT INTO cam_programs (program_id, tenant_id, program_sha256, program_number, \
          step_sha256, step_filename, job_sha256, machine_name, machine_verified, freecad_version, \
          request_json, holes_json, bores_not_drilled_json, work_order_id, state, created_by, \
-         created_at_utc, cycle_time_json) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+         created_at_utc, cycle_time_json, milling_json) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
         params![
             program.program_id,
             ctx.tenant.as_str(),
@@ -727,6 +739,10 @@ pub fn store_draft(ctx: &CamCtx<'_>, d: NewDraft<'_>) -> Result<CamProgram> {
                 .cycle_time
                 .as_ref()
                 .map(|c| serde_json::to_string(c).expect("serialize cycle time")),
+            program
+                .milling
+                .as_ref()
+                .map(|m| serde_json::to_string(m).expect("serialize milling")),
         ],
     )
     .context("insert cam_programs row")?;
@@ -1078,9 +1094,16 @@ pub struct GenerateInput {
     pub program_number: u32,
     #[serde(default = "default_breakthrough")]
     pub through_breakthrough_mm: f64,
-    /// T numbers from the tool library (D20); empty = every active drill.
+    /// T numbers from the tool library (D20); empty = every active drill
+    /// (and end mill, when milling).
     #[serde(default)]
     pub tool_numbers: Vec<u32>,
+    #[serde(default)]
+    pub mill_pockets: bool,
+    #[serde(default)]
+    pub mill_outline: bool,
+    #[serde(default)]
+    pub outline_clear_of_clamps: bool,
     #[serde(default)]
     pub work_order_id: Option<String>,
 }
@@ -1147,14 +1170,18 @@ pub fn generate_draft(
             "step_filename is a file name, not a path".to_string(),
         ));
     }
-    let drills = {
+    let (drills, mills) = {
         let conn = ctx.db.read().map_err(|e| anyhow!("shared reader: {e}"))?;
-        crate::cam_tools::resolve_drills(&conn, ctx.tenant.as_str(), &input.tool_numbers).map_err(
-            |e| match e {
-                crate::cam_tools::CamToolError::Other(o) => GenerateError::Other(o),
-                other => GenerateError::Invalid(other.to_string()),
-            },
-        )?
+        crate::cam_tools::resolve_tools(
+            &conn,
+            ctx.tenant.as_str(),
+            &input.tool_numbers,
+            input.mill_pockets || input.mill_outline,
+        )
+        .map_err(|e| match e {
+            crate::cam_tools::CamToolError::Other(o) => GenerateError::Other(o),
+            other => GenerateError::Invalid(other.to_string()),
+        })?
     };
     let step = base64::engine::general_purpose::STANDARD
         .decode(input.step_base64.trim())
@@ -1177,6 +1204,10 @@ pub fn generate_draft(
             clearance_above_part_mm: machine.clearance_above_part_mm,
         },
         drills,
+        mills,
+        mill_pockets: input.mill_pockets,
+        mill_outline: input.mill_outline,
+        outline_clear_of_clamps: input.outline_clear_of_clamps,
     };
 
     let work = work_root.join(Ulid::new().to_string());
@@ -1216,6 +1247,7 @@ pub fn generate_draft(
                 holes: serde_json::to_value(&draft.holes).map_err(anyhow::Error::from)?,
                 bores_not_drilled: serde_json::to_value(&draft.bores_not_drilled)
                     .map_err(anyhow::Error::from)?,
+                milling: draft.milling,
                 work_order_id: input.work_order_id.as_deref(),
             },
         )?)
@@ -1388,6 +1420,7 @@ mod tests {
             created_by: "op".into(),
             created_at_utc: "t".into(),
             cycle_time: None,
+            milling: None,
         };
         assert_eq!(download_name(&p), "O1001_DRAFT_abcdef01.nc");
         let released = CamProgram {
