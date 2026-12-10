@@ -49,7 +49,7 @@ use thiserror::Error;
 /// Wire-contract version shared with `python/aberp-cam`
 /// (`aberp_cam.SCHEMA_VERSION`). Bumped together; each side pins the
 /// literal in its own tests.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Crate version stamp, recorded next to each draft program.
 pub const WRAPPER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -91,6 +91,19 @@ pub struct Drill {
     pub peck_depth_mm: Option<f64>,
 }
 
+/// A CENTRE-CUTTING end mill (P2b): the programs plunge straight down.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Mill {
+    pub tool_number: u32,
+    pub diameter_mm: f64,
+    pub spindle_rpm: u32,
+    pub feed_mm_min: f64,
+    pub plunge_feed_mm_min: f64,
+    pub step_down_mm: f64,
+    /// How deep below the part's top it may go (holder clearance).
+    pub max_depth_mm: f64,
+}
+
 /// What to make. Serialised verbatim as `request.json`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CamRequest {
@@ -102,6 +115,12 @@ pub struct CamRequest {
     pub through_breakthrough_mm: f64,
     pub machine: MachineProfile,
     pub drills: Vec<Drill>,
+    pub mills: Vec<Mill>,
+    pub mill_pockets: bool,
+    pub mill_outline: bool,
+    /// The person asking confirmed nothing holds the part by its sides; the
+    /// runner refuses an outline without it.
+    pub outline_clear_of_clamps: bool,
 }
 
 #[derive(Serialize)]
@@ -136,6 +155,35 @@ pub struct BoreNotDrilled {
     pub axis: [f64; 3],
 }
 
+/// What was milled, and what was left (P2b).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Milling {
+    #[serde(default)]
+    pub milled: Vec<MilledFeature>,
+    #[serde(default)]
+    pub not_milled: Vec<RecessNotMilled>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MilledFeature {
+    /// `pocket` or `outline`.
+    pub kind: String,
+    pub face: Option<String>,
+    pub tool_number: u32,
+    pub z_top: f64,
+    pub z_bottom: f64,
+}
+
+/// A recess the program leaves alone, and why. Shown to the operator.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecessNotMilled {
+    pub face: String,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub reason: String,
+}
+
 #[derive(Debug, Deserialize)]
 struct WireResult {
     schema_version: u32,
@@ -148,6 +196,8 @@ struct WireResult {
     holes: Vec<DrilledHole>,
     #[serde(default)]
     bores_not_drilled: Vec<BoreNotDrilled>,
+    #[serde(flatten)]
+    milling: Milling,
     #[serde(default)]
     violations: Vec<String>,
 }
@@ -164,6 +214,7 @@ pub struct DraftProgram {
     pub freecad_version: String,
     pub holes: Vec<DrilledHole>,
     pub bores_not_drilled: Vec<BoreNotDrilled>,
+    pub milling: Milling,
 }
 
 /// Failure taxonomy for [`CamRunner::run`]. One variant per observable
@@ -345,6 +396,7 @@ impl CamRunner {
             freecad_version: got,
             holes: result.holes,
             bores_not_drilled: result.bores_not_drilled,
+            milling: result.milling,
         })
     }
 }
@@ -365,8 +417,8 @@ mod tests {
 
     #[test]
     fn schema_version_literal_is_pinned() {
-        // Pinned on both sides of the wire; aberp_cam.SCHEMA_VERSION is 1 too.
-        assert_eq!(SCHEMA_VERSION, 1);
+        // Pinned on both sides of the wire; aberp_cam.SCHEMA_VERSION is 2 too.
+        assert_eq!(SCHEMA_VERSION, 2);
     }
 
     #[test]
@@ -389,13 +441,17 @@ mod tests {
                 feed_mm_min: 120.0,
                 peck_depth_mm: None,
             }],
+            mills: vec![],
+            mill_pockets: false,
+            mill_outline: false,
+            outline_clear_of_clamps: false,
         };
         let v: serde_json::Value = serde_json::to_value(WireRequest {
             schema_version: SCHEMA_VERSION,
             request: &req,
         })
         .unwrap();
-        assert_eq!(v["schema_version"], 1);
+        assert_eq!(v["schema_version"], 2);
         assert_eq!(v["program_number"], 1001);
         assert_eq!(v["machine"]["control"], "fanuc");
         assert!(v["drills"][0]["peck_depth_mm"].is_null());

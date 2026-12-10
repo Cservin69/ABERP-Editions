@@ -3,7 +3,7 @@
   // FreeCAD is given. Tools are edited or deactivated, never deleted: programs
   // record the tools they were made with. The server validates again.
   import { saveCamTool, type CamTool, type CamToolInput } from "../lib/api";
-  import { newTool, toolProblems } from "../lib/cam-programs";
+  import { KIND_MILL, asKind, newTool, toolProblems } from "../lib/cam-programs";
 
   let {
     tools,
@@ -65,7 +65,7 @@
     <button type="button" class="link" onclick={openNew}>+ Add tool</button>
   </div>
   <p class="small muted">
-    The drills on the machine, by T number. Drafts take their tools from here. A tool
+    The drills and end mills on the machine, by T number. Drafts take their tools from here. A tool
     that leaves the machine is deactivated, not deleted.
   </p>
 
@@ -73,10 +73,30 @@
     <form class="tool-form" onsubmit={save}>
       <label>T <input class="n" type="number" min="1" max="999" bind:value={editing.input.tool_number} /></label>
       <label>Ø mm <input class="n" type="number" step="0.001" bind:value={editing.input.diameter_mm} /></label>
-      <label>Point ° <input class="n" type="number" step="0.1" bind:value={editing.input.point_angle_deg} /></label>
+      <label>Kind
+        <select
+          value={editing.input.kind}
+          onchange={(e) => {
+            if (editing) editing.input = asKind(editing.input, e.currentTarget.value);
+            peckText = "";
+          }}
+        >
+          <option value="drill">Drill</option>
+          <option value={KIND_MILL}>End mill (centre-cutting)</option>
+        </select>
+      </label>
+      {#if editing.input.kind !== KIND_MILL}
+        <label>Point ° <input class="n" type="number" step="0.1" bind:value={editing.input.point_angle_deg} /></label>
+      {/if}
       <label>rpm <input class="n" type="number" bind:value={editing.input.spindle_rpm} /></label>
       <label>Feed mm/min <input class="n" type="number" step="0.1" bind:value={editing.input.feed_mm_min} /></label>
-      <label>Peck mm <input class="n" type="text" placeholder="none" bind:value={peckText} /></label>
+      {#if editing.input.kind === KIND_MILL}
+        <label>Plunge mm/min <input class="n" type="number" step="0.1" bind:value={editing.input.plunge_feed_mm_min} /></label>
+        <label>Step down mm <input class="n" type="number" step="0.01" bind:value={editing.input.step_down_mm} /></label>
+        <label>Max depth below part top mm <input class="n" type="number" step="0.1" bind:value={editing.input.max_depth_mm} /></label>
+      {:else}
+        <label>Peck mm <input class="n" type="text" placeholder="none" bind:value={peckText} /></label>
+      {/if}
       <label class="wide">Description <input type="text" maxlength="200" bind:value={editing.input.description} /></label>
       <label><input type="checkbox" bind:checked={editing.input.active} /> Active</label>
       <div class="tool-form__actions">
@@ -98,6 +118,7 @@
       <thead>
         <tr>
           <th class="num">T</th>
+          <th>Kind</th>
           <th class="num">Ø mm</th>
           <th class="num">Point °</th>
           <th class="num">rpm</th>
@@ -111,8 +132,9 @@
         {#each tools as t (t.tool_id)}
           <tr class:inactive={!t.active} onclick={() => openEdit(t)}>
             <td class="num">T{t.tool_number}</td>
+            <td>{t.kind === KIND_MILL ? "End mill" : "Drill"}</td>
             <td class="num">{t.diameter_mm}</td>
-            <td class="num">{t.point_angle_deg}</td>
+            <td class="num">{t.kind === KIND_MILL ? "—" : t.point_angle_deg}</td>
             <td class="num">{t.spindle_rpm}</td>
             <td class="num">{t.feed_mm_min}</td>
             <td class="num">{t.peck_depth_mm ?? "—"}</td>

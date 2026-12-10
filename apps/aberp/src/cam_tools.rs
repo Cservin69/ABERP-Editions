@@ -17,8 +17,9 @@ use ulid::Ulid;
 
 use aberp_audit_ledger::{Actor, BinaryHash, EventKind, LedgerMeta, TenantId};
 
-/// Tool kinds. P2a has drills; end mills arrive with milling (P2b).
 pub const KIND_DRILL: &str = "drill";
+/// P2b. Centre-cutting is part of the name because the programs plunge.
+pub const KIND_MILL: &str = "centre_cutting_end_mill";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CamTool {
@@ -34,6 +35,10 @@ pub struct CamTool {
     pub active: bool,
     pub updated_by: String,
     pub updated_at_utc: String,
+    /// End mills only.
+    pub plunge_feed_mm_min: Option<f64>,
+    pub step_down_mm: Option<f64>,
+    pub max_depth_mm: Option<f64>,
 }
 
 /// Create / update body. `kind` defaults to drill.
@@ -52,6 +57,12 @@ pub struct CamToolInput {
     pub description: String,
     #[serde(default = "default_true")]
     pub active: bool,
+    #[serde(default)]
+    pub plunge_feed_mm_min: Option<f64>,
+    #[serde(default)]
+    pub step_down_mm: Option<f64>,
+    #[serde(default)]
+    pub max_depth_mm: Option<f64>,
 }
 
 fn default_kind() -> String {
@@ -81,20 +92,28 @@ fn positive(x: f64) -> bool {
 
 /// The runner's rules (request.py), checked before a row is written.
 pub fn validate(input: &CamToolInput, max_spindle_rpm: u32) -> Result<(), String> {
-    if input.kind != KIND_DRILL {
-        return Err(format!(
-            "tool kind {:?} is not supported yet; only {KIND_DRILL}",
-            input.kind
-        ));
+    if input.kind != KIND_DRILL && input.kind != KIND_MILL {
+        return Err(format!("tool kind {:?} is not supported", input.kind));
     }
     if !(1..=999).contains(&input.tool_number) {
         return Err("tool number must be 1 to 999".to_string());
     }
-    if !(input.diameter_mm > 0.0 && input.diameter_mm <= 100.0) {
-        return Err("diameter must be above 0 and at most 100 mm".to_string());
+    if !(0.1..=100.0).contains(&input.diameter_mm) {
+        return Err("diameter must be 0.1 to 100 mm".to_string());
     }
-    if !(input.point_angle_deg > 0.0 && input.point_angle_deg < 180.0) {
-        return Err("point angle must be between 0 and 180°".to_string());
+    if input.kind == KIND_DRILL && !(60.0..=180.0).contains(&input.point_angle_deg) {
+        return Err("point angle must be 60 to 180°".to_string());
+    }
+    if input.kind == KIND_MILL {
+        let at_least = |v: Option<f64>, min: f64| v.is_some_and(|x| x.is_finite() && x >= min);
+        if !at_least(input.plunge_feed_mm_min, 0.1)
+            || !at_least(input.step_down_mm, 0.05)
+            || !at_least(input.max_depth_mm, 0.1)
+        {
+            return Err(
+                "an end mill needs a plunge feed, a step down and a maximum depth".to_string(),
+            );
+        }
     }
     if input.spindle_rpm == 0 || input.spindle_rpm > max_spindle_rpm {
         return Err(format!(
@@ -137,12 +156,20 @@ CREATE TABLE IF NOT EXISTS cam_tools (
 pub fn ensure_schema(conn: &Connection) -> anyhow::Result<()> {
     conn.execute_batch(SCHEMA)
         .context("ensure cam_tools schema")?;
+    // P2b: a table made by P2a gains the end-mill columns.
+    for col in ["plunge_feed_mm_min", "step_down_mm", "max_depth_mm"] {
+        conn.execute_batch(&format!(
+            "ALTER TABLE cam_tools ADD COLUMN IF NOT EXISTS {col} DOUBLE;"
+        ))
+        .context("ensure cam_tools end-mill columns")?;
+    }
     Ok(())
 }
 
 const SELECT: &str =
     "SELECT tool_id, tool_number, kind, diameter_mm, point_angle_deg, spindle_rpm, \
-     feed_mm_min, peck_depth_mm, description, active, updated_by, updated_at_utc FROM cam_tools";
+     feed_mm_min, peck_depth_mm, description, active, updated_by, updated_at_utc, \
+     plunge_feed_mm_min, step_down_mm, max_depth_mm FROM cam_tools";
 
 fn row(r: &duckdb::Row) -> duckdb::Result<CamTool> {
     Ok(CamTool {
@@ -158,6 +185,9 @@ fn row(r: &duckdb::Row) -> duckdb::Result<CamTool> {
         active: r.get(9)?,
         updated_by: r.get(10)?,
         updated_at_utc: r.get(11)?,
+        plunge_feed_mm_min: r.get(12)?,
+        step_down_mm: r.get(13)?,
+        max_depth_mm: r.get(14)?,
     })
 }
 
@@ -188,41 +218,39 @@ fn number_taken(conn: &Connection, tenant: &str, n: u32, except: &str) -> anyhow
     Ok(c > 0)
 }
 
-/// The tools a draft is made with (D20): the named T numbers, which must all
-/// be active drills, or every active drill when none are named.
-pub fn resolve_drills(
+/// The tools a draft is made with (D20, P2b): the named T numbers, all of
+/// which must be active, or every active tool when none are named. End mills
+/// take part only when the draft mills something.
+pub fn resolve_tools(
     conn: &Connection,
     tenant: &str,
     tool_numbers: &[u32],
-) -> Result<Vec<aberp_cam_wrapper::Drill>, CamToolError> {
+    milling: bool,
+) -> Result<(Vec<aberp_cam_wrapper::Drill>, Vec<aberp_cam_wrapper::Mill>), CamToolError> {
     ensure_schema(conn)?;
-    let all = list_tools(conn, tenant)?;
-    let usable: Vec<&CamTool> = all
-        .iter()
-        .filter(|t| t.active && t.kind == KIND_DRILL)
-        .collect();
-    let chosen: Vec<&CamTool> = if tool_numbers.is_empty() {
-        usable
-    } else {
-        let mut out = Vec::new();
-        for n in tool_numbers {
-            match usable.iter().find(|t| t.tool_number == *n) {
-                Some(t) => out.push(*t),
-                None => {
-                    return Err(CamToolError::Invalid(format!(
-                        "T{n} is not an active drill in the tool library"
-                    )))
-                }
-            }
+    let mut usable = list_tools(conn, tenant)?;
+    usable.retain(|t| t.active && (t.kind == KIND_DRILL || (milling && t.kind == KIND_MILL)));
+    for n in tool_numbers {
+        if !usable.iter().any(|t| t.tool_number == *n) {
+            let what = if milling { "tool" } else { "drill" };
+            return Err(CamToolError::Invalid(format!(
+                "T{n} is not an active {what} in the tool library"
+            )));
         }
-        out
-    };
-    if chosen.is_empty() {
+    }
+    usable.retain(|t| tool_numbers.is_empty() || tool_numbers.contains(&t.tool_number));
+    let (drills, mills): (Vec<_>, Vec<_>) = usable.into_iter().partition(|t| t.kind == KIND_DRILL);
+    if milling && mills.is_empty() {
+        return Err(CamToolError::Invalid(
+            "milling needs an active end mill; add one to the tool library first".to_string(),
+        ));
+    }
+    if !milling && drills.is_empty() {
         return Err(CamToolError::Invalid(
             "the tool library has no active drill; add the drills on the machine first".to_string(),
         ));
     }
-    Ok(chosen
+    let drills = drills
         .into_iter()
         .map(|t| aberp_cam_wrapper::Drill {
             tool_number: t.tool_number,
@@ -232,7 +260,25 @@ pub fn resolve_drills(
             feed_mm_min: t.feed_mm_min,
             peck_depth_mm: t.peck_depth_mm,
         })
-        .collect())
+        .collect();
+    let mills = mills
+        .into_iter()
+        .map(|t| {
+            let need = |v: Option<f64>| {
+                v.ok_or_else(|| anyhow!("end mill T{} has missing values", t.tool_number))
+            };
+            Ok(aberp_cam_wrapper::Mill {
+                tool_number: t.tool_number,
+                diameter_mm: t.diameter_mm,
+                spindle_rpm: t.spindle_rpm,
+                feed_mm_min: t.feed_mm_min,
+                plunge_feed_mm_min: need(t.plunge_feed_mm_min)?,
+                step_down_mm: need(t.step_down_mm)?,
+                max_depth_mm: need(t.max_depth_mm)?,
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok((drills, mills))
 }
 
 /// Who writes and where the audit goes.
@@ -283,7 +329,8 @@ pub fn save_tool(
         tx.execute(
             "INSERT INTO cam_tools (tool_id, tenant_id, tool_number, kind, diameter_mm, \
              point_angle_deg, spindle_rpm, feed_mm_min, peck_depth_mm, description, active, \
-             updated_by, updated_at_utc) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+             updated_by, updated_at_utc, plunge_feed_mm_min, step_down_mm, max_depth_mm) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
             params![
                 tool_id,
                 tenant,
@@ -298,6 +345,9 @@ pub fn save_tool(
                 input.active,
                 w.operator,
                 at,
+                input.plunge_feed_mm_min,
+                input.step_down_mm,
+                input.max_depth_mm,
             ],
         )
         .context("insert cam_tools row")?;
@@ -305,8 +355,9 @@ pub fn save_tool(
         tx.execute(
             "UPDATE cam_tools SET tool_number = ?1, kind = ?2, diameter_mm = ?3, \
              point_angle_deg = ?4, spindle_rpm = ?5, feed_mm_min = ?6, peck_depth_mm = ?7, \
-             description = ?8, active = ?9, updated_by = ?10, updated_at_utc = ?11 \
-             WHERE tenant_id = ?12 AND tool_id = ?13",
+             description = ?8, active = ?9, updated_by = ?10, updated_at_utc = ?11, \
+             plunge_feed_mm_min = ?12, step_down_mm = ?13, max_depth_mm = ?14 \
+             WHERE tenant_id = ?15 AND tool_id = ?16",
             params![
                 i64::from(input.tool_number),
                 input.kind,
@@ -319,6 +370,9 @@ pub fn save_tool(
                 input.active,
                 w.operator,
                 at,
+                input.plunge_feed_mm_min,
+                input.step_down_mm,
+                input.max_depth_mm,
                 tenant,
                 tool_id,
             ],
@@ -366,6 +420,9 @@ mod tests {
             peck_depth_mm: None,
             description: "HSS 8 mm".into(),
             active: true,
+            plunge_feed_mm_min: None,
+            step_down_mm: None,
+            max_depth_mm: None,
         }
     }
 
@@ -379,10 +436,11 @@ mod tests {
         };
         assert!(bad(&|i| i.spindle_rpm = 9000).contains("8000"));
         assert!(bad(&|i| i.tool_number = 0).contains("tool number"));
-        assert!(bad(&|i| i.point_angle_deg = 180.0).contains("point angle"));
+        assert!(bad(&|i| i.point_angle_deg = 181.0).contains("point angle"));
         assert!(bad(&|i| i.feed_mm_min = 0.0).contains("feed"));
         assert!(bad(&|i| i.peck_depth_mm = Some(0.0)).contains("peck"));
         assert!(bad(&|i| i.description = "a (b)".into()).contains("parentheses"));
         assert!(bad(&|i| i.kind = "endmill".into()).contains("not supported"));
+        assert!(bad(&|i| i.kind = KIND_MILL.into()).contains("maximum depth"));
     }
 }

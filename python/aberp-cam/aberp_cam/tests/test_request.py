@@ -10,7 +10,7 @@ from aberp_cam.request import RequestError, parse_request
 MACHINES = Path(__file__).resolve().parents[2] / "machines"
 
 GOOD = {
-    "schema_version": 1,
+    "schema_version": 2,
     "step_path": "/parts/plate.step",
     "program_number": 1001,
     "through_breakthrough_mm": 1.0,
@@ -32,7 +32,7 @@ def bad(path, value):
 
 def test_schema_version_literal_is_pinned():
     # Pinned on both sides of the wire; the Rust wrapper pins 1 too.
-    assert SCHEMA_VERSION == 1
+    assert SCHEMA_VERSION == 2
 
 
 def test_good_request_parses():
@@ -45,7 +45,7 @@ def test_good_request_parses():
 @pytest.mark.parametrize(
     "path,value,message",
     [
-        (("schema_version",), 2, "schema_version must be 1"),
+        (("schema_version",), 1, "schema_version must be 2"),
         (("step_path",), "/parts/plate.stl", ".step or .stp"),
         (("program_number",), 0, "program_number must be in 1..9999"),
         (("program_number",), 10000, "program_number must be in 1..9999"),

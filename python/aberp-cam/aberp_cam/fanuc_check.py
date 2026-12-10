@@ -74,6 +74,9 @@ def check_program(text: str, *, program_number: int) -> list[str]:
                 violations.append(f"G43 without an H word: {ln}")
             offsets_applied.update(h)
 
+        if gcodes & {"G1", "G2", "G3"} and tools_loaded and tools_loaded[-1] not in offsets_applied:
+            violations.append(f"cutting move before G43 H{tools_loaded[-1]} for tool T{tools_loaded[-1]}: {ln}")
+
         cycle = gcodes & CANNED_CYCLES
         if cycle:
             for needed in ("Z", "R", "F"):
@@ -91,3 +94,49 @@ def check_program(text: str, *, program_number: int) -> list[str]:
     if in_cycle:
         violations.append("canned cycle still modal at program end (no G80)")
     return violations
+
+
+def check_heights(text: str, *, safe_z: float, lowest_z: float) -> list[str]:
+    """Moves the part's geometry forbids (ADR-0129 D28).
+
+    - A sideways rapid below `safe_z`: between holes or pockets there may be
+      a wall. A canned-cycle block's XY move is a rapid too, made at the Z
+      the cycle started from.
+    - Any Z below `lowest_z`, the deepest point the job planned.
+
+    Reads the dialect the pinned post writes: absolute, one G per block.
+    """
+    tol = 0.0015  # the post rounds to 0.001
+    out: list[str] = []
+    x = y = z = None
+    mode = ""
+    for ln in (ln.strip() for ln in text.splitlines()):
+        words = _words(ln)
+        if not words:
+            continue
+        gcodes = _gcodes(words)
+        val = {letter: float(v) for letter, v in words}
+        if "G28" in gcodes:
+            z = None
+            continue
+        motion = gcodes & (CANNED_CYCLES | {"G0", "G1", "G2", "G3"})
+        if motion:
+            mode = sorted(motion)[0]
+        elif "G80" in gcodes:
+            mode = ""
+        if not mode or not val.keys() & {"X", "Y", "Z"}:
+            continue
+        # A position we do not know counts as a move.
+        sideways = ("X" in val and val["X"] != x) or ("Y" in val and val["Y"] != y)
+        new_z = val.get("Z", z)
+        if "Z" in val and val["Z"] < lowest_z - tol:
+            out.append(f"goes below the deepest planned Z{lowest_z:.3f}: {ln}")
+        if sideways and (mode == "G0" or mode in CANNED_CYCLES):
+            # A cycle's Z is the hole bottom, reached after the XY move.
+            heights = [z] if mode in CANNED_CYCLES else [z, new_z]
+            if any(h is None or h < safe_z - tol for h in heights):
+                out.append(f"moves sideways below the safe height Z{safe_z:.3f}: {ln}")
+        x, y = val.get("X", x), val.get("Y", y)
+        if mode not in CANNED_CYCLES:  # G98: a cycle ends where it began
+            z = new_z
+    return out

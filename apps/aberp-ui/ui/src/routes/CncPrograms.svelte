@@ -35,6 +35,7 @@
     camActions,
     camDownloadName,
     camStateLabel,
+    KIND_MILL,
     duplicateDiameters,
     dryRunMissing,
     emptyDryRun,
@@ -62,6 +63,9 @@
   let tools: CamTool[] = $state([]);
   // T numbers ticked for the draft (D20); starts as every active drill.
   let chosen: number[] = $state([]);
+  let millPockets = $state(false);
+  let millOutline = $state(false);
+  let outlineClear = $state(false);
   let generating = $state(false);
   let generateError: string | null = $state(null);
 
@@ -77,8 +81,12 @@
   let withdrawReason = $state("");
 
   const activeDrills = $derived(tools.filter((t) => t.active && t.kind === "drill"));
-  const chosenTools = $derived(activeDrills.filter((t) => chosen.includes(t.tool_number)));
-  const sameSize = $derived(duplicateDiameters(chosenTools));
+  const activeMills = $derived(tools.filter((t) => t.active && t.kind === KIND_MILL));
+  const milling = $derived(millPockets || millOutline);
+  // End mills are offered only when the draft mills something.
+  const offered = $derived(milling ? [...activeDrills, ...activeMills] : activeDrills);
+  const chosenTools = $derived(offered.filter((t) => chosen.includes(t.tool_number)));
+  const sameSize = $derived(duplicateDiameters(chosenTools.filter((t) => t.kind === "drill")));
   const dryRunGaps = $derived(
     selected ? dryRunMissing(dryRun, selected.machine_verified) : [],
   );
@@ -126,7 +134,10 @@
 
   function openCreate() {
     creating = true;
-    chosen = activeDrills.map((t) => t.tool_number);
+    chosen = [...activeDrills, ...activeMills].map((t) => t.tool_number);
+    millPockets = false;
+    millOutline = false;
+    outlineClear = false;
     selected = null;
     generateError = null;
   }
@@ -156,7 +167,15 @@
       return;
     }
     if (chosenTools.length === 0) {
-      generateError = "tick at least one drill from the tool library";
+      generateError = "tick at least one tool from the tool library";
+      return;
+    }
+    if (milling && !chosenTools.some((t) => t.kind === KIND_MILL)) {
+      generateError = "milling needs an end mill; tick one or add one to the tool library";
+      return;
+    }
+    if (millOutline && !outlineClear) {
+      generateError = "confirm that nothing holds the part by its sides, or untick the outline";
       return;
     }
     if (sameSize.length > 0) {
@@ -172,6 +191,9 @@
         program_number: programNumber,
         through_breakthrough_mm: breakthrough,
         tool_numbers: chosenTools.map((t) => t.tool_number),
+        mill_pockets: millPockets,
+        mill_outline: millOutline,
+        outline_clear_of_clamps: millOutline && outlineClear,
         work_order_id: workOrderId.trim() || null,
       });
       creating = false;
@@ -283,7 +305,7 @@
       {/if}
     </div>
     <p class="page__lede">
-      Drilling programs made by FreeCAD from a STEP part. A new program is a
+      Drilling and milling programs made by FreeCAD from a STEP part. A new program is a
       <strong>draft</strong> and must not run on a machine. It becomes
       <strong>released</strong> only after a recorded dry run, a signed release
       and a first article that passed inspection (ADR-0129).
@@ -330,10 +352,20 @@
             <input type="text" bind:value={workOrderId} />
           </label>
         </div>
-        <h4>Drills from the tool library</h4>
-        {#if activeDrills.length === 0}
+        <h4>Milling</h4>
+        <label><input type="checkbox" bind:checked={millPockets} /> Mill closed pockets</label>
+        <label><input type="checkbox" bind:checked={millOutline} /> Mill the outline, down to the bottom of the part</label>
+        {#if millOutline}
+          <label>
+            <input type="checkbox" bind:checked={outlineClear} />
+            Nothing holds the part by its sides: no vice jaws or clamps in the cutter's way
+          </label>
+        {/if}
+
+        <h4>Tools from the library</h4>
+        {#if offered.length === 0}
           <p class="state state--warn">
-            The tool library has no active drill. Add the drills on the machine under
+            The tool library has no active tool for this. Add the tools on the machine to
             the tool library below first.
           </p>
         {:else}
@@ -342,6 +374,7 @@
               <tr>
                 <th></th>
                 <th class="num">T</th>
+                <th>Kind</th>
                 <th class="num">Ø mm</th>
                 <th class="num">rpm</th>
                 <th class="num">Feed mm/min</th>
@@ -349,7 +382,7 @@
               </tr>
             </thead>
             <tbody>
-              {#each activeDrills as t (t.tool_id)}
+              {#each offered as t (t.tool_id)}
                 <tr>
                   <td>
                     <input
@@ -360,6 +393,7 @@
                     />
                   </td>
                   <td class="num">T{t.tool_number}</td>
+                  <td>{t.kind === KIND_MILL ? "End mill" : "Drill"}</td>
                   <td class="num">{t.diameter_mm}</td>
                   <td class="num">{t.spindle_rpm}</td>
                   <td class="num">{t.feed_mm_min}</td>
@@ -481,6 +515,27 @@
             {selected.bores_not_drilled.length} bore(s) in this part are NOT in the program
             (side holes or holes from below). This program is not the whole part.
           </p>
+        {/if}
+        {#if selected.milling && selected.milling.milled.length > 0}
+          <h4>Milled</h4>
+          <ul>
+            {#each selected.milling.milled as m, i (i)}
+              <li class="small">
+                {m.kind === "outline" ? "Outline" : `Pocket ${m.face}`} with T{m.tool_number},
+                Z{m.z_top} down to Z{m.z_bottom}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        {#if selected.milling && selected.milling.not_milled.length > 0}
+          <div class="state state--warn">
+            {selected.milling.not_milled.length} recess(es) are NOT milled by this program:
+            <ul>
+              {#each selected.milling.not_milled as n (n.face)}
+                <li>At X{n.x} Y{n.y}, floor Z{n.z}: {n.reason}.</li>
+              {/each}
+            </ul>
+          </div>
         {/if}
 
         <div class="buttons">

@@ -49,6 +49,20 @@ class Drill:
 
 
 @dataclass(frozen=True)
+class Mill:
+    """A CENTRE-CUTTING end mill: the programs plunge straight down."""
+
+    tool_number: int
+    diameter_mm: float
+    spindle_rpm: int
+    feed_mm_min: float
+    plunge_feed_mm_min: float
+    step_down_mm: float
+    # How deep below the part's top it may go before the holder is at risk.
+    max_depth_mm: float
+
+
+@dataclass(frozen=True)
 class CamRequest:
     step_path: Path
     program_number: int
@@ -56,6 +70,11 @@ class CamRequest:
     through_breakthrough_mm: float
     machine: MachineProfile
     drills: tuple[Drill, ...]
+    mills: tuple[Mill, ...] = ()
+    mill_pockets: bool = False
+    mill_outline: bool = False
+    # The person asking says nothing holds the part by its sides.
+    outline_clear_of_clamps: bool = False
 
 
 def _require(obj: dict, key: str, where: str):
@@ -129,6 +148,33 @@ def parse_drill(raw: dict, index: int, machine: MachineProfile) -> Drill:
     )
 
 
+def parse_mill(raw: dict, index: int, machine: MachineProfile) -> Mill:
+    where = f"mills[{index}]"
+    if not isinstance(raw, dict):
+        raise RequestError(f"{where} must be an object")
+    rpm = _integer(raw, "spindle_rpm", where, minimum=1)
+    if rpm > machine.max_spindle_rpm:
+        raise RequestError(
+            f"{where}.spindle_rpm {rpm} exceeds machine.max_spindle_rpm {machine.max_spindle_rpm}"
+        )
+    return Mill(
+        tool_number=_integer(raw, "tool_number", where, minimum=1, maximum=999),
+        diameter_mm=_number(raw, "diameter_mm", where, minimum=0.1),
+        spindle_rpm=rpm,
+        feed_mm_min=_number(raw, "feed_mm_min", where, minimum=0.1),
+        plunge_feed_mm_min=_number(raw, "plunge_feed_mm_min", where, minimum=0.1),
+        step_down_mm=_number(raw, "step_down_mm", where, minimum=0.05),
+        max_depth_mm=_number(raw, "max_depth_mm", where, minimum=0.1),
+    )
+
+
+def _flag(raw: dict, key: str) -> bool:
+    value = raw.get(key, False)
+    if not isinstance(value, bool):
+        raise RequestError(f"request.{key} must be true or false, got {value!r}")
+    return value
+
+
 def parse_request(raw: dict) -> CamRequest:
     if not isinstance(raw, dict):
         raise RequestError("request must be a JSON object")
@@ -139,13 +185,24 @@ def parse_request(raw: dict) -> CamRequest:
     if not isinstance(step, str) or not step.lower().endswith((".step", ".stp")):
         raise RequestError("request.step_path must be a .step or .stp path")
     machine = parse_machine(_require(raw, "machine", "request"))
+    pockets, outline = _flag(raw, "mill_pockets"), _flag(raw, "mill_outline")
+    clear = _flag(raw, "outline_clear_of_clamps")
+    milling = pockets or outline
     drills_raw = _require(raw, "drills", "request")
-    if not isinstance(drills_raw, list) or not drills_raw:
+    if not isinstance(drills_raw, list) or not (drills_raw or milling):
         raise RequestError("request.drills must be a non-empty list")
+    mills_raw = raw.get("mills", [])
+    if not isinstance(mills_raw, list):
+        raise RequestError("request.mills must be a list")
+    if milling and not mills_raw:
+        raise RequestError("milling was asked for, but request.mills is empty")
+    if outline and not clear:
+        raise RequestError("the outline can be milled only when outline_clear_of_clamps is confirmed")
+    mills = tuple(parse_mill(m, i, machine) for i, m in enumerate(mills_raw))
     drills = tuple(parse_drill(d, i, machine) for i, d in enumerate(drills_raw))
-    numbers = [d.tool_number for d in drills]
+    numbers = [t.tool_number for t in (*drills, *mills)]
     if len(set(numbers)) != len(numbers):
-        raise RequestError("request.drills: tool_number values must be unique")
+        raise RequestError("request: tool_number values must be unique")
     diameters = [round(d.diameter_mm, 3) for d in drills]
     if len(set(diameters)) != len(diameters):
         raise RequestError("request.drills: two drills share a diameter; the match would be ambiguous")
@@ -155,4 +212,8 @@ def parse_request(raw: dict) -> CamRequest:
         through_breakthrough_mm=_number(raw, "through_breakthrough_mm", "request", minimum=0.2, maximum=5.0),
         machine=machine,
         drills=drills,
+        mills=mills,
+        mill_pockets=pockets,
+        mill_outline=outline,
+        outline_clear_of_clamps=clear,
     )

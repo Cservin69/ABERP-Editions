@@ -76,3 +76,32 @@ def test_cycle_before_length_offset():
 
 def test_empty_program():
     assert check_program("", program_number=1) == ["program is empty"]
+
+
+def test_check_heights_catches_the_rapid_through_a_wall():
+    """The exact moves D24 fixed: two recessed holes, wall up to Z20."""
+    from aberp_cam.fanuc_check import check_heights
+
+    nc = ("G28 G91 Z0\nG90\nG0 G43 Z30.000 H5\nG0 X25.000 Y30.000\nG0 Z14.000\nG98\n"
+          "G81 X25.000 Y30.000 Z-3.403 F120.000 R14.000\nG81 X75.000 Y30.000 Z-3.403 F120.000 R14.000\nG80\n")
+    assert check_heights(nc, safe_z=22.0, lowest_z=-3.4034) == [
+        "moves sideways below the safe height Z22.000: G81 X75.000 Y30.000 Z-3.403 F120.000 R14.000"
+    ]
+    assert check_heights(nc.replace("14.000", "22.000"), safe_z=22.0, lowest_z=-3.4034) == []
+
+
+def test_check_heights_allows_retracts_and_catches_overdeep_cuts():
+    from aberp_cam.fanuc_check import check_heights
+
+    nc = "G0 Z30.0\nG0 X1.0 Y1.0\nG1 X1.0 Y1.0 Z5.0 F9\nG1 X9.0 Y1.0 Z5.0\nG0 X9.0 Y1.0 Z22.0\n"
+    assert check_heights(nc, safe_z=22.0, lowest_z=5.0) == []
+    assert len(check_heights(nc, safe_z=22.0, lowest_z=6.0)) == 2
+    diagonal = nc.replace("G0 X9.0 Y1.0 Z22.0", "G0 X8.0 Y1.0 Z22.0")
+    assert len(check_heights(diagonal, safe_z=22.0, lowest_z=5.0)) == 1
+
+
+def test_cutting_before_the_length_offset_is_caught():
+    from aberp_cam.fanuc_check import check_program
+
+    bad = "%\nO7\nM6 T3\nG1 X1.0 F10\nM30\n%"
+    assert "cutting move before G43 H3 for tool T3: G1 X1.0 F10" in check_program(bad, program_number=7)

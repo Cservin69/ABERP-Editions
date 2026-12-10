@@ -85,16 +85,38 @@ export function emptyDryRun(): CamDryRunBody {
   };
 }
 
+/** P2b. Centre-cutting is in the name because the programs plunge. */
+export const KIND_MILL = "centre_cutting_end_mill";
+
+/** The same input with the fields its kind needs filled and the others cleared. */
+export function asKind(t: CamToolInput, kind: string): CamToolInput {
+  return kind === KIND_MILL
+    ? { ...t, kind, point_angle_deg: 180, peck_depth_mm: null,
+        plunge_feed_mm_min: t.plunge_feed_mm_min ?? 100,
+        step_down_mm: t.step_down_mm ?? 1, max_depth_mm: t.max_depth_mm ?? 10 }
+    : { ...t, kind, point_angle_deg: t.kind === KIND_MILL ? 118 : t.point_angle_deg,
+        plunge_feed_mm_min: null, step_down_mm: null, max_depth_mm: null };
+}
+
 /** Problems with a tool before it is saved; empty when fine. Mirrors
  * `cam_tools::validate` (the server checks again). */
 export function toolProblems(t: CamToolInput, maxRpm: number): string[] {
   const out: string[] = [];
   if (!Number.isInteger(t.tool_number) || t.tool_number < 1 || t.tool_number > 999)
     out.push("tool number must be 1 to 999");
-  if (!(t.diameter_mm > 0 && t.diameter_mm <= 100))
-    out.push("diameter must be above 0 and at most 100 mm");
-  if (!(t.point_angle_deg > 0 && t.point_angle_deg < 180))
-    out.push("point angle must be between 0 and 180°");
+  if (!(t.diameter_mm >= 0.1 && t.diameter_mm <= 100))
+    out.push("diameter must be 0.1 to 100 mm");
+  if (t.kind === KIND_MILL) {
+    const atLeast = (v: number | null, min: number) => v !== null && v >= min;
+    if (
+      !atLeast(t.plunge_feed_mm_min, 0.1) ||
+      !atLeast(t.step_down_mm, 0.05) ||
+      !atLeast(t.max_depth_mm, 0.1)
+    )
+      out.push("an end mill needs a plunge feed, a step down and a maximum depth");
+  } else if (!(t.point_angle_deg >= 60 && t.point_angle_deg <= 180)) {
+    out.push("point angle must be 60 to 180°");
+  }
   if (!(t.spindle_rpm > 0) || t.spindle_rpm > maxRpm)
     out.push(`spindle speed must be 1 to ${maxRpm} rpm (the machine limit)`);
   if (!(t.feed_mm_min > 0)) out.push("feed must be above 0");
@@ -116,6 +138,9 @@ export function newTool(toolNumber: number): CamToolInput {
     peck_depth_mm: null,
     description: "",
     active: true,
+    plunge_feed_mm_min: null,
+    step_down_mm: null,
+    max_depth_mm: null,
   };
 }
 
