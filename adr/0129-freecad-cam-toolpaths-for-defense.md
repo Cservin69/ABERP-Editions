@@ -263,6 +263,15 @@ no drill is active. Ticking tools for a draft starts with every active drill;
 two ticked drills of one diameter are refused before FreeCAD (the runner
 would refuse them too).
 
+**D24 — Collision fix: drilling travels above the part, not the hole.** P0
+set the travel and R height to 2 mm above each hole's own top. FreeCAD does
+not check the traverse between holes, so two holes in separate recesses got
+a rapid move through the wall between them, and no check caught it. The
+height is now 2 mm above the part's top for every hole. A recessed hole is
+fed through air for the depth of its recess: slower, and safe even when the
+recess has not been cut yet. Programs drafted before this fix on parts with
+recessed holes must be drafted again.
+
 ## Consequences
 
 **Easier.** No CAM kernel to write; FreeCAD already has drilling, 2.5D and a
